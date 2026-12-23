@@ -1,0 +1,6 @@
+{
+  "name": "TUYỂN DỤNG HR - CND",
+  "description": "Cổng tuyển dụng chính thức và hệ thống quản trị nhân sự HR - CND cho các vị trí HR, SALE, TELESALE, SEO và IT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
