@@ -85,14 +85,36 @@ export function extractTokenFromRequest(req: Request): { token: string | null; s
   return { token: null, source: null };
 }
 
-export function setSessionCookie(res: Response, rawToken: string, rememberMe = false): void {
+function shouldUseSecureCookie(req?: Request): boolean {
+  if (process.env.VERCEL || process.env.FORCE_SECURE_COOKIE === 'true') {
+    return true;
+  }
+  if (!req) {
+    return process.env.NODE_ENV === 'production';
+  }
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  if (typeof forwardedProto === 'string') {
+    const firstProto = forwardedProto.split(',')[0].trim().toLowerCase();
+    if (firstProto === 'https') return true;
+    if (firstProto === 'http') return false;
+  }
+  return Boolean(req.secure);
+}
+
+export function setSessionCookie(res: Response, rawToken: string, rememberMe = false, req?: Request): void {
   const maxAgeSeconds = Math.floor(getSessionTtlMs(rememberMe) / 1000);
-  const cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`;
+  const secureAttrs = shouldUseSecureCookie(req)
+    ? 'Secure; SameSite=None; Partitioned'
+    : 'SameSite=Lax';
+  const cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; ${secureAttrs}`;
   res.setHeader('Set-Cookie', cookie);
 }
 
-export function clearSessionCookie(res: Response): void {
-  const cookie = `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
+export function clearSessionCookie(res: Response, req?: Request): void {
+  const secureAttrs = shouldUseSecureCookie(req)
+    ? 'Secure; SameSite=None; Partitioned'
+    : 'SameSite=Lax';
+  const cookie = `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; ${secureAttrs}`;
   res.setHeader('Set-Cookie', cookie);
 }
 
