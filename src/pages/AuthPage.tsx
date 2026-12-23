@@ -3,7 +3,7 @@ import { ArrowLeft, Eye, EyeOff, ShieldCheck, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { TelegramIcon } from '../components/TelegramIcon';
 import { AppearancePopover } from '../components/AppearancePopover';
-import { INTRO_MASCOT_IMG, type User } from '../types';
+import type { User } from '../types';
 
 interface AuthPageProps {
   initialTab?: 'login' | 'register' | 'setup-admin';
@@ -135,12 +135,12 @@ export function AuthPage({
             </div>
 
             <div className="my-8 flex flex-col items-center">
-              <div className="h-36 w-36 overflow-hidden rounded-full border-4 border-white/40 shadow-2xl sm:h-44 sm:w-44">
+              <div className="w-56 overflow-hidden rounded-2xl border border-white/40 bg-[#0645ad] shadow-2xl sm:w-64">
                 <img
-                  src={INTRO_MASCOT_IMG}
-                  alt="Đại gia đình CND"
+                  src="/assets/aistudio/image_0be104f6.png"
+                  alt="Tiến Yonex - CND"
                   referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
+                  className="block h-auto w-full object-contain"
                 />
               </div>
               <h1 className="mt-6 text-xl font-extrabold leading-snug text-balance">

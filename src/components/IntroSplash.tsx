@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { INTRO_MASCOT_IMG } from '../types';
 
 interface IntroSplashProps {
   onFinish: () => void;
@@ -103,12 +102,12 @@ export function IntroSplash({ onFinish }: IntroSplashProps) {
       {phase !== 'golden' && (
         <div className="relative z-10 flex flex-col items-center px-6 text-center">
           <div className="relative animate-mascot-in">
-            <div className="h-44 w-44 sm:h-56 sm:w-56 overflow-hidden rounded-full border-4 border-sky-200/80 shadow-[0_0_60px_rgba(56,189,248,0.65)] bg-sky-900">
+            <div className="w-72 sm:w-[420px] md:w-[480px] overflow-hidden rounded-3xl border border-sky-200/50 shadow-[0_0_65px_rgba(56,189,248,0.65)] bg-[#0645ad]">
               <img
-                src={INTRO_MASCOT_IMG}
-                alt="Nhân vật đại diện CND"
+                src="/assets/aistudio/image_0be104f6.png"
+                alt="Tiến Yonex - CND"
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
+                className="block h-auto w-full object-contain"
               />
             </div>
           </div>
