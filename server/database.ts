@@ -260,6 +260,7 @@ function getSchemaSql(mode: 'postgres' | 'sqlite'): string {
       privacy_accepted_at TEXT DEFAULT '',
       role TEXT NOT NULL DEFAULT 'CANDIDATE' CHECK (role IN ('ADMIN', 'HR', 'CANDIDATE')),
       status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'LOCKED')),
+      assigned_zones TEXT DEFAULT 'ALL',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -364,6 +365,69 @@ function getSchemaSql(mode: 'postgres' | 'sqlite'): string {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS recruitment_zones (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      short_subtitle TEXT DEFAULT '',
+      avatar_key TEXT DEFAULT 'hr',
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      is_primary_grid INTEGER NOT NULL DEFAULT 0,
+      age_requirement TEXT DEFAULT '',
+      base_salary_usdt REAL NOT NULL DEFAULT 0,
+      base_salary_note TEXT DEFAULT '',
+      bonus_usdt REAL NOT NULL DEFAULT 0,
+      bonus_text TEXT DEFAULT '',
+      allowance_usdt REAL NOT NULL DEFAULT 0,
+      allowance_text TEXT DEFAULT '',
+      days_off TEXT DEFAULT '',
+      off_schedule TEXT DEFAULT '',
+      requirements TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS candidate_profiles (
+      id TEXT PRIMARY KEY,
+      tracking_code TEXT UNIQUE NOT NULL,
+      user_id TEXT,
+      zone_id TEXT,
+      interview_position TEXT NOT NULL,
+      recruiter_username TEXT NOT NULL,
+      vietnamese_name TEXT NOT NULL,
+      english_name TEXT DEFAULT '',
+      date_of_birth TEXT NOT NULL,
+      knows_chinese TEXT NOT NULL DEFAULT 'Không',
+      experiences_json TEXT NOT NULL DEFAULT '[]',
+      recent_achievement TEXT DEFAULT '',
+      supervisor_experience TEXT DEFAULT '',
+      supervisor_kpi TEXT DEFAULT '',
+      avg_monthly_hires TEXT DEFAULT '',
+      peak_monthly_hires TEXT DEFAULT '',
+      strengths TEXT DEFAULT '',
+      has_tiktok_channel TEXT DEFAULT '',
+      has_telegram_channel TEXT DEFAULT '',
+      available_start_date TEXT DEFAULT '',
+      hr_consulted_qh88_kpi TEXT DEFAULT '',
+      understands_qh88_kpi TEXT DEFAULT '',
+      current_location TEXT NOT NULL,
+      interview_date TEXT NOT NULL,
+      candidate_source TEXT NOT NULL,
+      phone TEXT DEFAULT '',
+      telegram_username TEXT DEFAULT '',
+      portrait_file_name TEXT DEFAULT '',
+      portrait_mime_type TEXT DEFAULT '',
+      portrait_data ${blobType},
+      status TEXT NOT NULL DEFAULT 'NEW' CHECK (status IN ('NEW', 'REVIEWING', 'INTERVIEW', 'PASSED', 'HIRED', 'REJECTED')),
+      admin_note TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+      FOREIGN KEY (zone_id) REFERENCES recruitment_zones(id) ON DELETE SET NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_jobs_category ON jobs(category);
     CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
     CREATE INDEX IF NOT EXISTS idx_applications_job ON applications(job_id);
@@ -371,6 +435,10 @@ function getSchemaSql(mode: 'postgres' | 'sqlite'): string {
     CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(status);
     CREATE INDEX IF NOT EXISTS idx_interviews_app ON interviews(application_id);
     CREATE INDEX IF NOT EXISTS idx_interviews_date ON interviews(scheduled_at);
+    CREATE INDEX IF NOT EXISTS idx_zones_sort ON recruitment_zones(sort_order);
+    CREATE INDEX IF NOT EXISTS idx_cand_profiles_user ON candidate_profiles(user_id);
+    CREATE INDEX IF NOT EXISTS idx_cand_profiles_pos ON candidate_profiles(interview_position);
+    CREATE INDEX IF NOT EXISTS idx_cand_profiles_status ON candidate_profiles(status);
   `;
 }
 
@@ -389,6 +457,7 @@ async function runMigrations(mode: 'postgres' | 'sqlite'): Promise<void> {
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_phone TEXT DEFAULT ''`,
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_username TEXT DEFAULT ''`,
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_accepted_at TEXT DEFAULT ''`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS assigned_zones TEXT DEFAULT 'ALL'`,
       `ALTER TABLE jobs ADD COLUMN IF NOT EXISTS probation_salary TEXT DEFAULT ''`,
       `ALTER TABLE jobs ADD COLUMN IF NOT EXISTS official_salary TEXT DEFAULT ''`,
       `ALTER TABLE jobs ADD COLUMN IF NOT EXISTS commission_bonus TEXT DEFAULT ''`,
@@ -410,6 +479,7 @@ async function runMigrations(mode: 'postgres' | 'sqlite'): Promise<void> {
   ensureSqliteColumn(sqlite, 'users', 'telegram_phone', "TEXT DEFAULT ''");
   ensureSqliteColumn(sqlite, 'users', 'telegram_username', "TEXT DEFAULT ''");
   ensureSqliteColumn(sqlite, 'users', 'privacy_accepted_at', "TEXT DEFAULT ''");
+  ensureSqliteColumn(sqlite, 'users', 'assigned_zones', "TEXT DEFAULT 'ALL'");
   ensureSqliteColumn(sqlite, 'jobs', 'probation_salary', "TEXT DEFAULT ''");
   ensureSqliteColumn(sqlite, 'jobs', 'official_salary', "TEXT DEFAULT ''");
   ensureSqliteColumn(sqlite, 'jobs', 'commission_bonus', "TEXT DEFAULT ''");
@@ -584,8 +654,17 @@ async function seedInitialDataIfEmpty(): Promise<void> {
     );
   }
 
+  const seedFlag = await queryGet<{ key: string }>("SELECT key FROM site_settings WHERE key = 'initial_seed_done'");
+  if (seedFlag) {
+    return;
+  }
+
   const jobCountRow = await queryGet<{ cnt: string | number }>('SELECT COUNT(*) AS cnt FROM jobs');
   if (Number(jobCountRow?.cnt || 0) > 0) {
+    await execute(
+      "INSERT INTO site_settings (key, value, updated_at) VALUES ('initial_seed_done', '1', ?) ON CONFLICT(key) DO NOTHING",
+      [now]
+    );
     return;
   }
 
@@ -781,6 +860,162 @@ async function seedInitialDataIfEmpty(): Promise<void> {
       );
     }
   }
+
+  await execute(
+    "INSERT INTO site_settings (key, value, updated_at) VALUES ('initial_seed_done', '1', ?) ON CONFLICT(key) DO NOTHING",
+    [now]
+  );
+}
+
+async function seedZonesAndPortalConfig(): Promise<void> {
+  const now = new Date().toISOString();
+
+  const existingPortal = await queryGet<{ key: string }>("SELECT key FROM site_settings WHERE key = 'portal_config'");
+  if (!existingPortal) {
+    const defaultPortalConfig = {
+      usdtToVndRate: 25500,
+      recruiterUsername: '@hrcnd_admin',
+      updatedAt: now,
+    };
+    await execute(
+      "INSERT INTO site_settings (key, value, updated_at) VALUES ('portal_config', ?, ?) ON CONFLICT(key) DO NOTHING",
+      [JSON.stringify(defaultPortalConfig), now]
+    );
+  }
+
+  const seedFlag = await queryGet<{ key: string }>("SELECT key FROM site_settings WHERE key = 'zones_seed_done'");
+  if (seedFlag) {
+    return;
+  }
+
+  const cntRow = await queryGet<{ cnt: string | number }>('SELECT COUNT(*) AS cnt FROM recruitment_zones');
+  if (Number(cntRow?.cnt || 0) === 0) {
+    const initialZones = [
+      {
+        id: 'zone-hr-online',
+        code: 'HR_ONLINE',
+        name: 'HR ONLINE',
+        short_subtitle: 'Tuyển dụng nhân sự trực tuyến, phát triển nguồn ứng viên và đồng hành KPI.',
+        avatar_key: 'hr',
+        sort_order: 1,
+        is_primary_grid: 1,
+        age_requirement: '20 – 35 tuổi',
+        base_salary_usdt: 900,
+        base_salary_note: 'Lương cứng tăng theo cấp bậc & hiệu suất',
+        bonus_usdt: 500,
+        bonus_text: 'Thưởng đạt KPI tuyển dụng + thưởng nóng theo từng ứng viên nhận việc.',
+        allowance_usdt: 120,
+        allowance_text: 'Phụ cấp chuyên cần, thiết bị làm việc và hỗ trợ kênh tuyển dụng.',
+        days_off: '4 – 6 ngày/tháng',
+        off_schedule: 'Chủ nhật & 2 Thứ 7 cách tuần (đăng ký trước với tổ trưởng)',
+        requirements: 'Kỹ năng giao tiếp tốt, chủ động tìm kiếm ứng viên qua Telegram, TikTok, Facebook.\nBiết sử dụng máy tính văn phòng cơ bản, trách nhiệm cao.\nƯu tiên ứng viên có kinh nghiệm tuyển dụng hoặc biết tiếng Trung.',
+        description: 'Tìm kiếm, sàng lọc, tư vấn chế độ và đặt lịch phỏng vấn ứng viên trực tuyến cho hệ thống HR - CND. Theo dõi tiến độ nhận việc và báo cáo KPI tuyển dụng hằng ngày/tuần/tháng.',
+      },
+      {
+        id: 'zone-sale-online',
+        code: 'SALE_ONLINE',
+        name: 'SALE ONLINE',
+        short_subtitle: 'Phát triển khách hàng trực tuyến, đàm phán hợp đồng và bứt phá hoa hồng.',
+        avatar_key: 'sale',
+        sort_order: 2,
+        is_primary_grid: 1,
+        age_requirement: '19 – 35 tuổi',
+        base_salary_usdt: 800,
+        base_salary_note: 'Lương cứng đảm bảo + hoa hồng không giới hạn',
+        bonus_usdt: 1200,
+        bonus_text: 'Hoa hồng doanh số 8% – 15% + thưởng Top Sale tuần/tháng.',
+        allowance_usdt: 100,
+        allowance_text: 'Phụ cấp data khách hàng nóng, chuyên cần và thiết bị hỗ trợ.',
+        days_off: '4 ngày/tháng',
+        off_schedule: 'Linh hoạt xoay ca theo lịch nhóm (báo trước 3 ngày)',
+        requirements: 'Tư duy kinh doanh nhạy bén, chịu được áp lực KPI doanh số.\nGiao tiếp thuyết phục, xử lý tình huống nhanh.\nKhông yêu cầu kinh nghiệm cao, được đào tạo quy trình bài bản.',
+        description: 'Tiếp nhận nguồn khách hàng tiềm năng, tư vấn sản phẩm/dịch vụ qua kênh online, chăm sóc khách hàng cũ và tối ưu tỷ lệ chuyển đổi theo mục tiêu doanh thu.',
+      },
+      {
+        id: 'zone-seo-online',
+        code: 'SEO_ONLINE',
+        name: 'SEO ONLINE',
+        short_subtitle: 'Tối ưu công cụ tìm kiếm, tăng trưởng traffic và vận hành nội dung số.',
+        avatar_key: 'seo',
+        sort_order: 3,
+        is_primary_grid: 1,
+        age_requirement: '20 – 36 tuổi',
+        base_salary_usdt: 1100,
+        base_salary_note: 'Đánh giá nâng lương mỗi 6 tháng theo traffic & thứ hạng',
+        bonus_usdt: 700,
+        bonus_text: 'Thưởng KPI từ khóa lên Top + thưởng tăng trưởng Organic Traffic.',
+        allowance_usdt: 150,
+        allowance_text: 'Tài khoản công cụ bản quyền (Ahrefs, Semrush...) và phụ cấp chuyên cần.',
+        days_off: '6 – 8 ngày/tháng',
+        off_schedule: 'Thứ 7 & Chủ nhật (hoặc xoay lịch khi chạy chiến dịch lớn)',
+        requirements: 'Nắm vững On-page, Off-page, Technical SEO và Google Search Console/GA4.\nCó tư duy phân tích dữ liệu, chủ động tối ưu nội dung và backlink.\nƯu tiên có dự án thực tế đạt Top.',
+        description: 'Xây dựng chiến lược SEO tổng thể, nghiên cứu từ khóa, triển khai hệ thống nội dung vệ tinh và tối ưu tỷ lệ chuyển đổi cho các nền tảng trực tuyến.',
+      },
+      {
+        id: 'zone-telesale-online',
+        code: 'TELESALE_ONLINE',
+        name: 'TELESALE ONLINE',
+        short_subtitle: 'Tư vấn trực tiếp qua điện thoại/VoIP, chốt lịch hẹn và chăm sóc khách hàng.',
+        avatar_key: 'telesale',
+        sort_order: 4,
+        is_primary_grid: 1,
+        age_requirement: '18 – 34 tuổi',
+        base_salary_usdt: 700,
+        base_salary_note: 'Lương cứng ổn định + thưởng theo cuộc gọi đạt chuẩn',
+        bonus_usdt: 650,
+        bonus_text: 'Thưởng chốt đơn, thưởng nóng ngày/tuần và thưởng giữ chân khách hàng.',
+        allowance_usdt: 80,
+        allowance_text: 'Trang bị tai nghe chống ồn, cước VoIP và data nóng 100%.',
+        days_off: '4 – 6 ngày/tháng',
+        off_schedule: 'Nghỉ Chủ nhật + Thứ 7 cách tuần theo bảng phân ca',
+        requirements: 'Giọng nói rõ ràng, thân thiện, tự tin khi giao tiếp qua điện thoại.\nChăm chỉ, kiên trì và có tinh thần học hỏi.\nBiết sử dụng phần mềm gọi điện & nhập liệu CRM cơ bản.',
+        description: 'Liên hệ tệp data khách hàng do hệ thống cung cấp, giới thiệu dịch vụ, giải đáp thắc mắc và hỗ trợ khách hàng hoàn tất đăng ký.',
+      },
+      {
+        id: 'zone-it',
+        code: 'IT',
+        name: 'IT',
+        short_subtitle: 'Phát triển phần mềm, vận hành hệ thống, bảo mật và hạ tầng kỹ thuật.',
+        avatar_key: 'it',
+        sort_order: 5,
+        is_primary_grid: 0,
+        age_requirement: '20 – 38 tuổi',
+        base_salary_usdt: 1500,
+        base_salary_note: 'Thỏa thuận theo năng lực thực tế (Frontend / Backend / SysAdmin)',
+        bonus_usdt: 800,
+        bonus_text: 'Thưởng dự án theo quý, lương tháng 13 và thưởng tối ưu hệ thống.',
+        allowance_usdt: 200,
+        allowance_text: 'Phụ cấp máy tính, server lab, chứng chỉ kỹ thuật và trực hệ thống.',
+        days_off: '8 ngày/tháng',
+        off_schedule: 'Nghỉ Thứ 7 & Chủ nhật hằng tuần',
+        requirements: 'Thành thạo React/TypeScript, Node.js hoặc quản trị mạng/Linux/Cloud.\nHiểu rõ bảo mật web, cơ sở dữ liệu PostgreSQL và quy trình Git.\nTư duy giải quyết sự cố logic, phối hợp tốt với đội nhóm.',
+        description: 'Xây dựng và bảo trì cổng tuyển dụng, công cụ quản lý ứng viên, API nội bộ và đảm bảo hạ tầng kỹ thuật hoạt động an toàn, ổn định 24/7.',
+      },
+    ];
+
+    for (const z of initialZones) {
+      await execute(
+        `INSERT INTO recruitment_zones (
+          id, code, name, short_subtitle, avatar_key, sort_order, is_primary_grid,
+          age_requirement, base_salary_usdt, base_salary_note, bonus_usdt, bonus_text,
+          allowance_usdt, allowance_text, days_off, off_schedule, requirements, description,
+          is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO NOTHING`,
+        [
+          z.id, z.code, z.name, z.short_subtitle, z.avatar_key, z.sort_order, z.is_primary_grid,
+          z.age_requirement, z.base_salary_usdt, z.base_salary_note, z.bonus_usdt, z.bonus_text,
+          z.allowance_usdt, z.allowance_text, z.days_off, z.off_schedule, z.requirements, z.description,
+          now, now,
+        ]
+      );
+    }
+  }
+
+  await execute(
+    "INSERT INTO site_settings (key, value, updated_at) VALUES ('zones_seed_done', '1', ?) ON CONFLICT(key) DO NOTHING",
+    [now]
+  );
 }
 
 export async function ensureInitialized(): Promise<void> {
@@ -797,6 +1032,7 @@ export async function ensureInitialized(): Promise<void> {
       await syncEnvAdminAccount();
       await seedInitialDataIfEmpty();
       await backfillJobDetailFields();
+      await seedZonesAndPortalConfig();
     })().catch((err) => {
       g.__hrcndInitPromise = undefined;
       throw err;

@@ -33,7 +33,7 @@ export function JobDetailPage({ job, onBack, onApply }: JobDetailPageProps) {
   const imageUrl = ROLE_IMAGES[job.category];
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8 animate-page-in">
+    <div className="mx-auto max-w-6xl px-4 py-8 pb-28 sm:px-6 sm:py-10 lg:px-8 lg:pb-12 animate-page-in">
       <button
         type="button"
         onClick={onBack}
@@ -88,7 +88,7 @@ export function JobDetailPage({ job, onBack, onApply }: JobDetailPageProps) {
               <button
                 type="button"
                 onClick={() => onApply(job)}
-                className="btn-bounce inline-flex items-center justify-center gap-2.5 rounded-xl bg-[var(--brand)] px-8 py-4 text-base font-extrabold tracking-wide text-white shadow-md hover:bg-[var(--brand-hover)] cursor-pointer w-full sm:w-auto"
+                className="btn-bounce cta-blue-shadow inline-flex items-center justify-center gap-2.5 rounded-xl bg-[var(--brand)] px-8 py-4 text-base font-extrabold tracking-wide text-white hover:bg-[var(--brand-hover)] cursor-pointer w-full sm:w-auto"
               >
                 <FileSignature className="h-5 w-5" />
                 ĐIỀN THÔNG TIN CV
@@ -239,7 +239,7 @@ export function JobDetailPage({ job, onBack, onApply }: JobDetailPageProps) {
             <button
               type="button"
               onClick={() => onApply(job)}
-              className="btn-bounce mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand)] px-6 py-4 text-sm font-extrabold tracking-wide text-white shadow-md hover:bg-[var(--brand-hover)] cursor-pointer"
+              className="btn-bounce cta-blue-shadow mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand)] px-6 py-4 text-sm font-extrabold tracking-wide text-white hover:bg-[var(--brand-hover)] cursor-pointer"
             >
               <FileSignature className="h-5 w-5" />
               ĐIỀN THÔNG TIN CV
@@ -254,6 +254,24 @@ export function JobDetailPage({ job, onBack, onApply }: JobDetailPageProps) {
             </button>
           </div>
         </aside>
+      </div>
+
+      {/* Always-visible mobile/tablet sticky CTA bar */}
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-md shadow-[0_-4px_20px_-6px_rgba(15,23,42,0.12)] lg:hidden dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-bold text-slate-900 dark:text-white">{job.title}</p>
+            <p className="truncate text-[11px] font-semibold text-[var(--brand-text)] tabular-nums">{job.salaryDisplay}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onApply(job)}
+            className="btn-bounce cta-blue-shadow inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--brand)] px-5 py-3 text-xs font-extrabold tracking-wide text-white hover:bg-[var(--brand-hover)] cursor-pointer whitespace-nowrap"
+          >
+            <FileSignature className="h-4 w-4" />
+            ĐIỀN THÔNG TIN CV
+          </button>
+        </div>
       </div>
     </div>
   );

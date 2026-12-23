@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CalendarPlus, Download, ExternalLink, Eye, Search, Trash2, X } from 'lucide-react';
 import { apiRequest, downloadCvFile } from '../../api';
+import { ConfirmModal } from '../../components/ConfirmModal';
 import {
   APP_STATUS_META,
   JOB_CATEGORIES,
@@ -33,6 +34,8 @@ export function AdminApplications({
   const [adminNoteDraft, setAdminNoteDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Application | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const filtered = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -80,14 +83,20 @@ export function AdminApplications({
     }
   };
 
-  const handleDelete = async (app: Application) => {
-    if (!window.confirm(`Xóa vĩnh viễn hồ sơ của ${app.fullName}?`)) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setErr('');
     try {
-      await apiRequest(`/api/applications/${app.id}`, { method: 'DELETE' });
-      if (selected?.id === app.id) setSelected(null);
+      await apiRequest(`/api/applications/${deleteTarget.id}`, { method: 'DELETE' });
+      if (selected?.id === deleteTarget.id) setSelected(null);
+      setDeleteTarget(null);
       onRefresh();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Không thể xóa hồ sơ.');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -162,6 +171,9 @@ export function AdminApplications({
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-700 dark:text-slate-300 tabular-nums">
                     <p>{app.phone}</p>
+                    {app.telegramUsername && (
+                      <p className="font-mono text-[#229ED9]">@{app.telegramUsername}</p>
+                    )}
                     {app.email && <p className="text-slate-400 truncate max-w-[160px]">{app.email}</p>}
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums">
@@ -203,7 +215,7 @@ export function AdminApplications({
                       {isAdmin && (
                         <button
                           type="button"
-                          onClick={() => handleDelete(app)}
+                          onClick={() => setDeleteTarget(app)}
                           title="Xóa hồ sơ"
                           className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 cursor-pointer"
                         >
@@ -371,6 +383,21 @@ export function AdminApplications({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Xóa hồ sơ ứng viên"
+        message={
+          deleteTarget
+            ? `Bạn chắc chắn muốn xóa vĩnh viễn hồ sơ của "${deleteTarget.fullName}" (${deleteTarget.trackingCode})?`
+            : ''
+        }
+        confirmLabel="Xóa hồ sơ"
+        danger
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

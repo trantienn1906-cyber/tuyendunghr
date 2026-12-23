@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { Pencil, Plus, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Eye, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { apiRequest } from '../../api';
+import { ConfirmModal } from '../../components/ConfirmModal';
+import { notifyDataSync } from '../../utils/sync';
 import {
   JOB_CATEGORIES,
   JOB_STATUS_LABELS,
@@ -13,7 +15,9 @@ import {
 interface AdminJobsProps {
   jobs: Job[];
   isAdmin: boolean;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void> | void;
+  onViewPublicJob?: (job: Job) => void;
+  onViewPublicJobsPage?: () => void;
 }
 
 const emptyForm = {
@@ -41,13 +45,22 @@ const emptyForm = {
   isFeatured: false,
 };
 
-export function AdminJobs({ jobs, isAdmin, onRefresh }: AdminJobsProps) {
+export function AdminJobs({
+  jobs,
+  isAdmin,
+  onRefresh,
+  onViewPublicJob,
+  onViewPublicJobsPage,
+}: AdminJobsProps) {
   const [filterCat, setFilterCat] = useState<'ALL' | JobCategory>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Job | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const visibleJobs = filterCat === 'ALL' ? jobs : jobs.filter((j) => j.category === filterCat);
 
@@ -88,9 +101,15 @@ export function AdminJobs({ jobs, isAdmin, onRefresh }: AdminJobsProps) {
     setModalOpen(true);
   };
 
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setError('');
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     setSaving(true);
     try {
       const payload = {
@@ -104,14 +123,17 @@ export function AdminJobs({ jobs, isAdmin, onRefresh }: AdminJobsProps) {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
+        showNotice(`Đã cập nhật bài "${form.title}" và đồng bộ sang trang ứng viên.`);
       } else {
         await apiRequest('/api/jobs', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        showNotice(`Đã đăng bài "${form.title}" và đồng bộ sang trang ứng viên.`);
       }
       setModalOpen(false);
-      onRefresh();
+      await onRefresh();
+      notifyDataSync('jobs');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu bài tuyển dụng.');
     } finally {
@@ -120,24 +142,39 @@ export function AdminJobs({ jobs, isAdmin, onRefresh }: AdminJobsProps) {
   };
 
   const handleQuickStatus = async (job: Job, status: JobStatus) => {
+    setError('');
+    setNotice('');
     try {
       await apiRequest(`/api/jobs/${job.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      onRefresh();
+      const label = JOB_STATUS_LABELS[status]?.label || status;
+      showNotice(`Đã chuyển "${job.title}" sang trạng thái "${label}" và cập nhật bên ứng viên.`);
+      await onRefresh();
+      notifyDataSync('jobs');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể đổi trạng thái.');
     }
   };
 
-  const handleDelete = async (job: Job) => {
-    if (!window.confirm(`Bạn chắc chắn muốn xóa bài "${job.title}" và toàn bộ hồ sơ liên quan?`)) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setError('');
+    setNotice('');
+    setDeleting(true);
+    const removedTitle = deleteTarget.title;
     try {
-      await apiRequest(`/api/jobs/${job.id}`, { method: 'DELETE' });
-      onRefresh();
+      await apiRequest(`/api/jobs/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
+      await onRefresh();
+      notifyDataSync('jobs');
+      showNotice(`Đã xóa vĩnh viễn bài "${removedTitle}" khỏi cả trang quản trị và trang ứng viên.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể xóa bài tuyển dụng.');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -168,15 +205,44 @@ export function AdminJobs({ jobs, isAdmin, onRefresh }: AdminJobsProps) {
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--brand)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--brand-hover)] whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Đăng bài tuyển dụng
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onViewPublicJobsPage && (
+            <button
+              type="button"
+              onClick={onViewPublicJobsPage}
+              className="btn-bounce inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Xem trang tuyển dụng
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreate}
+            className="btn-bounce inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--brand)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--brand-hover)] whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            Đăng bài tuyển dụng
+          </button>
+        </div>
       </div>
+
+      {notice && !modalOpen && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {notice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setNotice('')}
+            aria-label="Đóng thông báo"
+            className="rounded p-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {error && !modalOpen && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
@@ -198,61 +264,84 @@ export function AdminJobs({ jobs, isAdmin, onRefresh }: AdminJobsProps) {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {visibleJobs.map((job) => (
-              <tr key={job.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                <td className="px-4 py-3">
-                  <p className="font-semibold text-slate-900 dark:text-white">{job.title}</p>
-                  <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                    {job.code} · {job.location} · Tuyển {job.headcount}
-                  </p>
-                </td>
-                <td className="px-4 py-3 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {job.category}
-                </td>
-                <td className="px-4 py-3 text-xs text-slate-700 dark:text-slate-300 tabular-nums">
-                  {job.salaryDisplay}
-                </td>
-                <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-900 dark:text-white tabular-nums">
-                  {job.applicationCount}
-                </td>
-                <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                  {formatDateVi(job.deadline)}
-                </td>
-                <td className="px-4 py-3">
-                  <select
-                    value={job.status}
-                    onChange={(e) => handleQuickStatus(job, e.target.value as JobStatus)}
-                    className={`rounded-md border border-slate-200 bg-transparent px-2 py-1 text-xs font-semibold dark:border-slate-700 ${JOB_STATUS_LABELS[job.status]?.colorClass || ''}`}
-                  >
-                    <option value="OPEN" className="text-slate-900">Đang tuyển</option>
-                    <option value="PAUSED" className="text-slate-900">Tạm dừng</option>
-                    <option value="CLOSED" className="text-slate-900">Đã đóng</option>
-                  </select>
-                </td>
-                <td className="px-4 py-3 text-right">
-                  <div className="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(job)}
-                      title="Chỉnh sửa"
-                      className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-[var(--brand-text)] dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(job)}
-                        title="Xóa"
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
+            {visibleJobs.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="px-4 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                  {filterCat === 'ALL'
+                    ? 'Hiện chưa có bài tuyển dụng nào. Nhấn "Đăng bài tuyển dụng" để tạo bài mới.'
+                    : `Không có bài tuyển dụng nào thuộc phòng ban ${filterCat}.`}
                 </td>
               </tr>
-            ))}
+            ) : (
+              visibleJobs.map((job) => (
+                <tr key={job.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                  <td className="px-4 py-3">
+                    <p className="font-semibold text-slate-900 dark:text-white">{job.title}</p>
+                    <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                      {job.code} · {job.location} · Tuyển {job.headcount}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    {job.category}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-700 dark:text-slate-300 tabular-nums">
+                    {job.salaryDisplay}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {job.applicationCount}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                    {formatDateVi(job.deadline)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <select
+                      value={job.status}
+                      onChange={(e) => handleQuickStatus(job, e.target.value as JobStatus)}
+                      className={`rounded-md border border-slate-200 bg-transparent px-2 py-1 text-xs font-semibold dark:border-slate-700 ${JOB_STATUS_LABELS[job.status]?.colorClass || ''}`}
+                    >
+                      <option value="OPEN" className="text-slate-900">Đang tuyển</option>
+                      <option value="PAUSED" className="text-slate-900">Tạm dừng</option>
+                      <option value="CLOSED" className="text-slate-900">Đã đóng</option>
+                    </select>
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex items-center gap-1">
+                      {onViewPublicJob && job.status === 'OPEN' && (
+                        <button
+                          type="button"
+                          onClick={() => onViewPublicJob(job)}
+                          title="Xem bài trên trang ứng viên"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-[var(--brand-soft)] hover:text-[var(--brand-text)] dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEdit(job)}
+                        title="Chỉnh sửa"
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-[var(--brand-text)] dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError('');
+                            setDeleteTarget(job);
+                          }}
+                          title="Xóa bài tuyển dụng"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -502,6 +591,22 @@ export function AdminJobs({ jobs, isAdmin, onRefresh }: AdminJobsProps) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Xóa bài tuyển dụng"
+        message={
+          deleteTarget
+            ? `Bạn chắc chắn muốn xóa vĩnh viễn bài "${deleteTarget.title}" (${deleteTarget.code}) cùng toàn bộ hồ sơ ứng viên liên quan? Bài sẽ bị gỡ ngay khỏi cả trang ứng viên.`
+            : ''
+        }
+        confirmLabel="Xóa vĩnh viễn"
+        cancelLabel="Giữ lại"
+        danger
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

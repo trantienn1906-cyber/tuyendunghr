@@ -33,6 +33,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     ...options,
     headers,
     credentials: 'include',
+    cache: 'no-store',
   });
 
   const text = await res.text();
@@ -87,4 +88,53 @@ export async function downloadCvFile(applicationId: string, fallbackName: string
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadAuthenticatedFile(path: string, fallbackName: string): Promise<void> {
+  const headers = new Headers();
+  if (memoryToken) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
+  }
+  const res = await fetch(path, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    let msg = 'Không thể tải tệp.';
+    try {
+      const parsed = JSON.parse(errText);
+      if (parsed?.error) msg = parsed.error;
+    } catch { /* ignore */ }
+    throw new ApiError(msg, res.status);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fallbackName || 'ho-so.html';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+export async function fetchAuthenticatedImageUrl(path: string): Promise<string> {
+  const headers = new Headers();
+  if (memoryToken) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
+  }
+  const res = await fetch(path, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new ApiError('Không thể tải ảnh chân dung.', res.status);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
 }

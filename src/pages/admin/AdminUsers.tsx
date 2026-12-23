@@ -1,35 +1,82 @@
 import React, { useState } from 'react';
 import { KeyRound, Lock, Plus, Trash2, Unlock, X } from 'lucide-react';
 import { apiRequest } from '../../api';
-import { ROLE_LABELS, formatDateVi, type User, type UserRole } from '../../types';
+import { ConfirmModal } from '../../components/ConfirmModal';
+import { ROLE_LABELS, formatDateVi, type RecruitmentZone, type User, type UserRole } from '../../types';
 
 interface AdminUsersProps {
   users: User[];
+  zones: RecruitmentZone[];
   currentUserId: string;
   onRefresh: () => void;
 }
 
-export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps) {
+export function AdminUsers({ users, zones, currentUserId, onRefresh }: AdminUsersProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [resetUser, setResetUser] = useState<User | null>(null);
+  const [zoneUser, setZoneUser] = useState<User | null>(null);
+  const [zoneDraftAll, setZoneDraftAll] = useState(true);
+  const [zoneDraftList, setZoneDraftList] = useState<string[]>([]);
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('HR');
+  const [createAllZones, setCreateAllZones] = useState(true);
+  const [createZoneList, setCreateZoneList] = useState<string[]>([]);
   const [newPassword, setNewPassword] = useState('');
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const openZoneModal = (u: User) => {
+    const raw = (u.assignedZones || 'ALL').trim();
+    if (!raw || raw.toUpperCase() === 'ALL') {
+      setZoneDraftAll(true);
+      setZoneDraftList([]);
+    } else {
+      setZoneDraftAll(false);
+      setZoneDraftList(raw.split(',').map((s) => s.trim()).filter(Boolean));
+    }
+    setZoneUser(u);
+    setErr('');
+  };
+
+  const toggleInList = (list: string[], code: string) =>
+    list.includes(code) ? list.filter((c) => c !== code) : [...list, code];
+
+  const handleSaveZones = async () => {
+    if (!zoneUser) return;
+    setSaving(true);
+    setErr('');
+    try {
+      const assignedZones = zoneDraftAll || zoneDraftList.length === 0 ? 'ALL' : zoneDraftList.join(',');
+      await apiRequest(`/api/admin/users/${zoneUser.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ assignedZones }),
+      });
+      setZoneUser(null);
+      onRefresh();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Không thể cập nhật khu vực phụ trách.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
     setSaving(true);
     try {
+      const assignedZones = role === 'HR' && !createAllZones && createZoneList.length > 0
+        ? createZoneList.join(',')
+        : 'ALL';
       await apiRequest('/api/admin/users', {
         method: 'POST',
-        body: JSON.stringify({ username, fullName, phone, email, password, role }),
+        body: JSON.stringify({ username, fullName, phone, email, password, role, assignedZones }),
       });
       setModalOpen(false);
       setUsername('');
@@ -37,6 +84,8 @@ export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps)
       setPhone('');
       setEmail('');
       setPassword('');
+      setCreateAllZones(true);
+      setCreateZoneList([]);
       onRefresh();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Không thể tạo tài khoản.');
@@ -91,14 +140,19 @@ export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps)
     }
   };
 
-  const handleDelete = async (u: User) => {
-    if (!window.confirm(`Xóa tài khoản @${u.username}?`)) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
     setErr('');
     try {
-      await apiRequest(`/api/admin/users/${u.id}`, { method: 'DELETE' });
+      await apiRequest(`/api/admin/users/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
       onRefresh();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Không thể xóa tài khoản.');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -150,7 +204,7 @@ export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps)
                   )}
                   {u.email && <p className="text-slate-400">{u.email}</p>}
                 </td>
-                <td className="px-4 py-3">
+                <td className="px-4 py-3 space-y-1.5">
                   <select
                     value={u.role}
                     onChange={(e) => handleChangeRole(u, e.target.value as UserRole)}
@@ -160,6 +214,15 @@ export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps)
                       <option key={r} value={r} className="text-slate-900">{ROLE_LABELS[r]}</option>
                     ))}
                   </select>
+                  {u.role === 'HR' && (
+                    <button
+                      type="button"
+                      onClick={() => openZoneModal(u)}
+                      className="block font-mono text-[11px] font-semibold text-sky-600 hover:underline dark:text-sky-300 cursor-pointer"
+                    >
+                      Khu vực: {u.assignedZones && u.assignedZones.toUpperCase() !== 'ALL' ? u.assignedZones : 'Tất cả (ALL)'}
+                    </button>
+                  )}
                 </td>
                 <td className="px-4 py-3 text-xs font-semibold">
                   <span className={u.status === 'ACTIVE' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}>
@@ -191,7 +254,7 @@ export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps)
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDelete(u)}
+                          onClick={() => setDeleteTarget(u)}
                           title="Xóa tài khoản"
                           className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 cursor-pointer"
                         >
@@ -251,6 +314,35 @@ export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps)
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Mật khẩu *</label>
                 <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
               </div>
+              {role === 'HR' && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-2 dark:border-sky-800 dark:bg-sky-950/35">
+                  <p className="text-xs font-bold text-slate-800 dark:text-sky-100">Phân quyền khu vực phụ trách</p>
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={createAllZones}
+                      onChange={(e) => setCreateAllZones(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-sky-600"
+                    />
+                    Tất cả khu vực (ALL)
+                  </label>
+                  {!createAllZones && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      {zones.map((z) => (
+                        <label key={z.id} className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={createZoneList.includes(z.code)}
+                            onChange={() => setCreateZoneList((prev) => toggleInList(prev, z.code))}
+                            className="h-3.5 w-3.5 accent-sky-600"
+                          />
+                          {z.name}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200 cursor-pointer">Hủy</button>
                 <button type="submit" disabled={saving} className="rounded-lg bg-[var(--brand)] px-5 py-2 text-xs font-semibold text-white cursor-pointer">{saving ? 'Đang tạo...' : 'Tạo tài khoản'}</button>
@@ -287,6 +379,67 @@ export function AdminUsers({ users, currentUserId, onRefresh }: AdminUsersProps)
           </div>
         </div>
       )}
+
+      {/* Zone Assignment Modal */}
+      {zoneUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Phân quyền khu vực</h3>
+                <p className="text-xs text-slate-500">Nhà tuyển dụng: @{zoneUser.username}</p>
+              </div>
+              <button type="button" onClick={() => setZoneUser(null)} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {err && <p className="text-xs text-rose-600">{err}</p>}
+            <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={zoneDraftAll}
+                onChange={(e) => setZoneDraftAll(e.target.checked)}
+                className="h-4 w-4 accent-sky-600"
+              />
+              Phụ trách tất cả khu vực (ALL)
+            </label>
+            {!zoneDraftAll && (
+              <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-2 dark:border-slate-800">
+                {zones.map((z) => (
+                  <label key={z.id} className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={zoneDraftList.includes(z.code)}
+                      onChange={() => setZoneDraftList((prev) => toggleInList(prev, z.code))}
+                      className="h-4 w-4 accent-sky-600"
+                    />
+                    {z.name}
+                  </label>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setZoneUser(null)} className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200 cursor-pointer">Hủy</button>
+              <button type="button" disabled={saving} onClick={handleSaveZones} className="neon-blue-btn rounded-lg px-4 py-2 text-xs font-bold text-white cursor-pointer">{saving ? 'Đang lưu...' : 'Lưu phân quyền'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Xóa tài khoản"
+        message={
+          deleteTarget
+            ? `Bạn chắc chắn muốn xóa vĩnh viễn tài khoản @${deleteTarget.username} (${deleteTarget.fullName})?`
+            : ''
+        }
+        confirmLabel="Xóa tài khoản"
+        danger
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

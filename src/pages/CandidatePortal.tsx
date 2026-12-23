@@ -1,45 +1,98 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, CheckCircle2, Download, FileSearch, MapPin, Save, UserCheck, Video } from 'lucide-react';
-import { apiRequest, downloadCvFile } from '../api';
+import {
+  CheckCircle2,
+  FileSearch,
+  Save,
+  User as UserIcon,
+  UserCheck,
+} from 'lucide-react';
+import { apiRequest, fetchAuthenticatedImageUrl } from '../api';
 import { useAuth } from '../contexts/AuthContext';
 import {
-  APP_STATUS_META,
-  INTERVIEW_RESULT_LABELS,
-  INTERVIEW_STATUS_LABELS,
+  PROFILE_STATUS_META,
   formatDateTimeVi,
-  formatDateVi,
-  type Application,
-  type ApplicationStatus,
-  type TrackedApplication,
+  type CandidateProfile,
+  type ProfileStatus,
 } from '../types';
 
 interface CandidatePortalProps {
   onOpenAuth: (tab?: 'login' | 'register') => void;
-  onExploreJobs: () => void;
+  onGoLobby: () => void;
+  onGoForm: () => void;
 }
 
-const PROGRESS_STEPS: { key: ApplicationStatus; label: string }[] = [
-  { key: 'NEW', label: 'Mới nộp' },
-  { key: 'SCREENING', label: 'Sàng lọc' },
+interface TrackedProfile {
+  trackingCode: string;
+  vietnameseName: string;
+  interviewPosition: string;
+  recruiterUsername: string;
+  interviewDate: string;
+  status: ProfileStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const PROGRESS_STEPS: { key: ProfileStatus; label: string }[] = [
+  { key: 'NEW', label: 'Mới gửi' },
+  { key: 'REVIEWING', label: 'Đang xem' },
   { key: 'INTERVIEW', label: 'Phỏng vấn' },
-  { key: 'OFFER', label: 'Mời nhận việc' },
+  { key: 'PASSED', label: 'Đậu PV' },
   { key: 'HIRED', label: 'Nhận việc' },
 ];
 
-export function CandidatePortal({ onOpenAuth, onExploreJobs }: CandidatePortalProps) {
+function CandidatePortrait({ profileId, hasPortrait, name }: { profileId: string; hasPortrait: boolean; name: string }) {
+  const [src, setSrc] = useState('');
+
+  useEffect(() => {
+    if (!hasPortrait) return;
+    let active = true;
+    let blobUrl = '';
+    fetchAuthenticatedImageUrl(`/api/candidate-profiles/${encodeURIComponent(profileId)}/portrait`)
+      .then((url) => {
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        blobUrl = url;
+        setSrc(url);
+      })
+      .catch(() => { /* keep fallback icon */ });
+    return () => {
+      active = false;
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [profileId, hasPortrait]);
+
+  if (!src) {
+    return (
+      <div className="flex h-20 w-16 shrink-0 items-center justify-center rounded-xl border border-sky-200 bg-sky-50 text-sky-500 dark:border-sky-800 dark:bg-sky-950/60">
+        <UserIcon className="h-7 w-7" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={`Ảnh chân dung ${name}`}
+      className="h-20 w-16 shrink-0 rounded-xl border-2 border-sky-300 object-cover"
+    />
+  );
+}
+
+export function CandidatePortal({ onOpenAuth, onGoLobby, onGoForm }: CandidatePortalProps) {
   const { user, updateLocalUser } = useAuth();
   const [tab, setTab] = useState<'mine' | 'track' | 'profile'>(user ? 'mine' : 'track');
-  const [myApps, setMyApps] = useState<Application[]>([]);
-  const [loadingApps, setLoadingApps] = useState(false);
+  const [myProfiles, setMyProfiles] = useState<CandidateProfile[]>([]);
+  const [loadingProfiles, setLoadingProfiles] = useState(false);
 
   // Public lookup state
   const [trackingCode, setTrackingCode] = useState('');
-  const [phoneLast4, setPhoneLast4] = useState('');
-  const [tracked, setTracked] = useState<TrackedApplication | null>(null);
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [tracked, setTracked] = useState<TrackedProfile | null>(null);
   const [trackError, setTrackError] = useState('');
   const [trackLoading, setTrackLoading] = useState(false);
 
-  // Profile form state
+  // Account settings state
   const [fullName, setFullName] = useState(user?.fullName || '');
   const [phone, setPhone] = useState(user?.phone || '');
   const [email, setEmail] = useState(user?.email || '');
@@ -57,28 +110,28 @@ export function CandidatePortal({ onOpenAuth, onExploreJobs }: CandidatePortalPr
       setEmail(user.email || '');
     } else {
       setTab('track');
-      setMyApps([]);
+      setMyProfiles([]);
     }
   }, [user]);
 
-  const loadMyApplications = useCallback(async () => {
+  const loadMyProfiles = useCallback(async () => {
     if (!user) return;
-    setLoadingApps(true);
+    setLoadingProfiles(true);
     try {
-      const data = await apiRequest<{ applications: Application[] }>('/api/applications/mine');
-      setMyApps(data.applications);
+      const data = await apiRequest<{ profiles: CandidateProfile[] }>('/api/candidate-profiles/mine');
+      setMyProfiles(data.profiles);
     } catch {
-      setMyApps([]);
+      setMyProfiles([]);
     } finally {
-      setLoadingApps(false);
+      setLoadingProfiles(false);
     }
   }, [user]);
 
   useEffect(() => {
     if (user && tab === 'mine') {
-      loadMyApplications();
+      loadMyProfiles();
     }
-  }, [user, tab, loadMyApplications]);
+  }, [user, tab, loadMyProfiles]);
 
   const handleTrackSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,11 +139,14 @@ export function CandidatePortal({ onOpenAuth, onExploreJobs }: CandidatePortalPr
     setTracked(null);
     setTrackLoading(true);
     try {
-      const res = await apiRequest<{ application: TrackedApplication }>('/api/applications/track', {
+      const res = await apiRequest<{ profile: TrackedProfile }>('/api/candidate-profiles/track', {
         method: 'POST',
-        body: JSON.stringify({ trackingCode: trackingCode.trim(), phoneLast4: phoneLast4.trim() }),
+        body: JSON.stringify({
+          trackingCode: trackingCode.trim(),
+          dateOfBirth: dateOfBirth.trim(),
+        }),
       });
-      setTracked(res.application);
+      setTracked(res.profile);
     } catch (err) {
       setTrackError(err instanceof Error ? err.message : 'Không tìm thấy hồ sơ.');
     } finally {
@@ -124,15 +180,15 @@ export function CandidatePortal({ onOpenAuth, onExploreJobs }: CandidatePortalPr
     }
   };
 
-  const renderProgressBar = (status: ApplicationStatus) => {
+  const renderProgressBar = (status: ProfileStatus) => {
     if (status === 'REJECTED') {
       return (
-        <div className="rounded-lg bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
-          Hồ sơ chưa phù hợp ở đợt tuyển này. Bạn có thể ứng tuyển vị trí khác bất cứ lúc nào.
+        <div className="rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+          Hồ sơ chưa phù hợp ở đợt tuyển này. Bạn có thể nộp lại cho khu vực phù hợp khác bất cứ lúc nào.
         </div>
       );
     }
-    const currentStep = APP_STATUS_META[status]?.step || 1;
+    const currentStep = PROFILE_STATUS_META[status]?.step || 1;
     return (
       <div className="grid grid-cols-5 gap-2">
         {PROGRESS_STEPS.map((st, idx) => {
@@ -142,12 +198,12 @@ export function CandidatePortal({ onOpenAuth, onExploreJobs }: CandidatePortalPr
             <div key={st.key}>
               <div
                 className={`h-1.5 rounded-full transition-colors ${
-                  reached ? 'bg-[var(--brand)]' : 'bg-slate-200 dark:bg-slate-800'
+                  reached ? 'bg-sky-500' : 'bg-slate-200 dark:bg-slate-800'
                 }`}
               />
               <p
-                className={`mt-1.5 text-[11px] font-medium truncate ${
-                  reached ? 'text-[var(--brand-text)]' : 'text-slate-400 dark:text-slate-500'
+                className={`mt-1.5 text-[11px] font-semibold truncate ${
+                  reached ? 'text-sky-700 dark:text-sky-300' : 'text-slate-400 dark:text-slate-500'
                 }`}
               >
                 {st.label}
@@ -160,412 +216,324 @@ export function CandidatePortal({ onOpenAuth, onExploreJobs }: CandidatePortalPr
   };
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-slate-800">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-            Theo dõi hồ sơ ứng tuyển
-          </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            Kiểm tra trạng thái duyệt CV, lịch phỏng vấn và cập nhật thông tin cá nhân theo thời gian thực.
-          </p>
-        </div>
+    <div className="neon-lobby-bg min-h-[calc(100vh-4rem)] pb-20">
+      <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-4 border-b border-sky-200 pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-sky-800/70">
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-[#0f2b5c] dark:text-white sm:text-3xl">
+              Theo dõi hồ sơ ứng viên
+            </h1>
+            <p className="mt-1.5 text-sm text-slate-600 dark:text-sky-200/80">
+              Kiểm tra tiến độ duyệt hồ sơ Tóm tắt ứng viên và quản lý tài khoản của bạn.
+            </p>
+          </div>
 
-        <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
-          {user && (
-            <button
-              type="button"
-              onClick={() => setTab('mine')}
-              className={`rounded-md px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                tab === 'mine'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              Hồ sơ của tôi ({myApps.length})
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setTab('track')}
-            className={`rounded-md px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer ${
-              tab === 'track'
-                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-            }`}
-          >
-            Tra cứu mã CV
-          </button>
-          {user && (
-            <button
-              type="button"
-              onClick={() => setTab('profile')}
-              className={`rounded-md px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                tab === 'profile'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              Tài khoản
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* My Applications Tab */}
-      {tab === 'mine' && user && (
-        <div className="mt-8 space-y-6">
-          {loadingApps ? (
-            <div className="h-44 animate-pulse rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-900" />
-          ) : myApps.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center dark:border-slate-800 dark:bg-slate-900">
-              <FileSearch className="mx-auto h-10 w-10 text-slate-400" />
-              <h2 className="mt-3 text-base font-bold text-slate-900 dark:text-white">
-                Bạn chưa nộp hồ sơ nào
-              </h2>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Hãy chọn vị trí phù hợp ở các khối HR, SALE, TELESALE, SEO hoặc IT để ứng tuyển ngay.
-              </p>
+          <div className="flex items-center gap-1 rounded-xl border border-sky-200 bg-white/90 p-1 dark:border-sky-800 dark:bg-[#0d2248]">
+            {user && (
               <button
                 type="button"
-                onClick={onExploreJobs}
-                className="mt-5 rounded-lg bg-[var(--brand)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--brand-hover)] cursor-pointer"
+                onClick={() => setTab('mine')}
+                className={`rounded-lg px-3.5 py-2 text-xs font-bold whitespace-nowrap cursor-pointer ${
+                  tab === 'mine'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-[#0f2b5c] dark:text-sky-200'
+                }`}
               >
-                Khám phá việc làm
+                Hồ sơ của tôi ({myProfiles.length})
               </button>
-            </div>
-          ) : (
-            myApps.map((app) => {
-              const statusMeta = APP_STATUS_META[app.status] || APP_STATUS_META.NEW;
-              return (
-                <article
-                  key={app.id}
-                  className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                        <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{app.trackingCode}</span> · {app.jobCategory} · Nộp ngày {formatDateVi(app.createdAt)}
-                      </p>
-                      <h3 className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
-                        {app.jobTitle}
-                      </h3>
-                      <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">{app.jobLocation}</p>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span className={`text-sm font-bold ${statusMeta.colorClass}`}>
-                        {statusMeta.label}
-                      </span>
-                      {app.hasUploadedCv && (
-                        <button
-                          type="button"
-                          onClick={() => downloadCvFile(app.id, app.cvFileName)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Tải CV
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-5">{renderProgressBar(app.status)}</div>
-
-                  {app.interviews && app.interviews.length > 0 && (
-                    <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">
-                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Lịch phỏng vấn
-                      </p>
-                      <div className="mt-2.5 space-y-2">
-                        {app.interviews.map((iv) => (
-                          <div
-                            key={iv.id}
-                            className="flex flex-col gap-2 rounded-lg bg-slate-50 p-3.5 text-sm sm:flex-row sm:items-center sm:justify-between dark:bg-slate-950"
-                          >
-                            <div className="space-y-1">
-                              <p className="font-semibold text-slate-900 dark:text-white">
-                                {iv.roundName}
-                              </p>
-                              <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                                <span className="inline-flex items-center gap-1">
-                                  <CalendarClock className="h-3.5 w-3.5" />
-                                  {formatDateTimeVi(iv.scheduledAt)} ({iv.durationMinutes} phút)
-                                </span>
-                                <span className="inline-flex items-center gap-1">
-                                  {iv.mode === 'Trực tuyến' ? <Video className="h-3.5 w-3.5" /> : <MapPin className="h-3.5 w-3.5" />}
-                                  {iv.locationOrLink}
-                                </span>
-                              </p>
-                            </div>
-                            <span className={`text-xs font-semibold shrink-0 ${INTERVIEW_RESULT_LABELS[iv.result].colorClass}`}>
-                              {INTERVIEW_STATUS_LABELS[iv.status]} · {INTERVIEW_RESULT_LABELS[iv.result].label}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {app.logs && app.logs.length > 0 && (
-                    <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">
-                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Nhật ký xử lý
-                      </p>
-                      <div className="mt-2 space-y-1.5">
-                        {app.logs.map((log) => (
-                          <p key={log.id} className="text-xs text-slate-600 dark:text-slate-400">
-                            <span className="font-mono text-slate-400 tabular-nums">{formatDateTimeVi(log.createdAt)}</span>
-                            <span aria-hidden="true"> · </span>
-                            <span className="font-semibold text-slate-800 dark:text-slate-200">
-                              {APP_STATUS_META[log.newStatus]?.label || log.newStatus}
-                            </span>
-                            <span aria-hidden="true"> — </span>
-                            <span>{log.note}</span>
-                          </p>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </article>
-              );
-            })
-          )}
-        </div>
-      )}
-
-      {/* Track by Code Tab */}
-      {tab === 'track' && (
-        <div className="mt-8 space-y-6">
-          {!user && (
-            <div className="flex flex-col gap-3 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)] p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <UserCheck className="mt-0.5 h-5 w-5 shrink-0 text-[var(--brand-text)]" />
-                <div>
-                  <p className="text-sm font-bold text-slate-900 dark:text-white">
-                    Đăng nhập để quản lý toàn bộ hồ sơ tự động
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
-                    Đăng ký nhanh bằng tên đăng nhập và mật khẩu, không yêu cầu Gmail hay OTP.
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth('register')}
-                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-white cursor-pointer"
-                >
-                  Đăng ký
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth('login')}
-                  className="rounded-lg bg-[var(--brand)] px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
-                >
-                  Đăng nhập
-                </button>
-              </div>
-            </div>
-          )}
-
-          <form
-            onSubmit={handleTrackSubmit}
-            className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
-          >
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Tra cứu nhanh bằng mã hồ sơ
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Nhập mã hồ sơ nhận được sau khi nộp CV (ví dụ: CND-2026-104D) và 4 số cuối số điện thoại.
-            </p>
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-12">
-              <div className="sm:col-span-6">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Mã tra cứu
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={trackingCode}
-                  onChange={(e) => setTrackingCode(e.target.value)}
-                  placeholder="CND-2026-XXXX"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm uppercase text-slate-900 focus:border-[var(--brand)] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  4 số cuối SĐT
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={4}
-                  pattern="\d{4}"
-                  value={phoneLast4}
-                  onChange={(e) => setPhoneLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="1234"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-[var(--brand)] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
-              </div>
-              <div className="flex items-end sm:col-span-3">
-                <button
-                  type="submit"
-                  disabled={trackLoading}
-                  className="w-full rounded-lg bg-[var(--brand)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
-                >
-                  {trackLoading ? 'Đang tra cứu...' : 'Kiểm tra'}
-                </button>
-              </div>
-            </div>
-
-            {trackError && (
-              <p className="mt-3 text-xs font-medium text-rose-600 dark:text-rose-400">{trackError}</p>
             )}
-          </form>
+            <button
+              type="button"
+              onClick={() => setTab('track')}
+              className={`rounded-lg px-3.5 py-2 text-xs font-bold whitespace-nowrap cursor-pointer ${
+                tab === 'track'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-[#0f2b5c] dark:text-sky-200'
+              }`}
+            >
+              Tra cứu mã hồ sơ
+            </button>
+            {user && (
+              <button
+                type="button"
+                onClick={() => setTab('profile')}
+                className={`rounded-lg px-3.5 py-2 text-xs font-bold whitespace-nowrap cursor-pointer ${
+                  tab === 'profile'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-[#0f2b5c] dark:text-sky-200'
+                }`}
+              >
+                Tài khoản
+              </button>
+            )}
+          </div>
+        </div>
 
-          {tracked && (
-            <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {tracked.trackingCode} · {tracked.jobCategory}
-                  </p>
-                  <h3 className="mt-1 text-lg font-bold text-slate-900 dark:text-white">{tracked.jobTitle}</h3>
-                  <p className="text-sm text-slate-600 dark:text-slate-400">
-                    Ứng viên: <span className="font-semibold text-slate-900 dark:text-white">{tracked.fullName}</span>
-                  </p>
+        {/* My Submitted Profiles */}
+        {tab === 'mine' && user && (
+          <div className="mt-8 space-y-5">
+            {loadingProfiles ? (
+              <div className="h-40 animate-pulse rounded-2xl border border-sky-200 bg-white/70 dark:border-sky-800 dark:bg-slate-900" />
+            ) : myProfiles.length === 0 ? (
+              <div className="neon-outline-panel rounded-3xl bg-white/95 px-6 py-14 text-center dark:bg-[#0d2248]/95">
+                <FileSearch className="mx-auto h-10 w-10 text-sky-500" />
+                <h2 className="mt-3 text-base font-extrabold text-[#0f2b5c] dark:text-white">
+                  Bạn chưa gửi hồ sơ ứng viên nào
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-sky-200/80">
+                  Hãy chọn khu vực tại Sảnh tuyển dụng hoặc điền trực tiếp biểu mẫu Tóm tắt ứng viên.
+                </p>
+                <div className="mt-5 flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={onGoForm}
+                    className="neon-blue-btn rounded-xl px-5 py-2.5 text-sm font-bold text-white cursor-pointer"
+                  >
+                    Điền hồ sơ ngay
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onGoLobby}
+                    className="rounded-xl border border-sky-300 bg-white px-5 py-2.5 text-sm font-bold text-[#0f2b5c] hover:bg-sky-50 dark:border-sky-700 dark:bg-transparent dark:text-sky-200 cursor-pointer"
+                  >
+                    Về Sảnh tuyển dụng
+                  </button>
                 </div>
-                <span className={`text-sm font-bold ${APP_STATUS_META[tracked.status]?.colorClass || ''}`}>
-                  {APP_STATUS_META[tracked.status]?.label || tracked.status}
-                </span>
               </div>
-
-              <div className="mt-5">{renderProgressBar(tracked.status)}</div>
-
-              {tracked.interviews.length > 0 && (
-                <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Lịch phỏng vấn</p>
-                  <div className="mt-2 space-y-2">
-                    {tracked.interviews.map((iv, i) => (
-                      <div key={i} className="rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-950">
-                        <p className="font-semibold text-slate-900 dark:text-white">{iv.roundName}</p>
-                        <p className="mt-1 text-slate-600 dark:text-slate-400 tabular-nums">
-                          {formatDateTimeVi(iv.scheduledAt)} · {iv.mode} · {iv.locationOrLink}
-                        </p>
+            ) : (
+              myProfiles.map((p) => {
+                const stMeta = PROFILE_STATUS_META[p.status] || PROFILE_STATUS_META.NEW;
+                return (
+                  <article
+                    key={p.id}
+                    className="neon-outline-panel rounded-3xl bg-white/95 p-6 dark:bg-[#0d2248]/95"
+                  >
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="flex items-start gap-4">
+                        <CandidatePortrait profileId={p.id} hasPortrait={p.hasPortrait} name={p.vietnameseName} />
+                        <div>
+                          <p className="font-mono text-xs text-sky-700 dark:text-sky-300 tabular-nums">
+                            {p.trackingCode} · NTD: {p.recruiterUsername}
+                          </p>
+                          <h3 className="mt-1 text-lg font-extrabold text-[#0f2b5c] dark:text-white">
+                            {p.vietnameseName} {p.englishName ? `(${p.englishName})` : ''}
+                          </h3>
+                          <p className="mt-0.5 text-xs text-slate-600 dark:text-sky-100/80">
+                            Vị trí: <strong>{p.interviewPosition}</strong> · Ngày PV: <strong>{p.interviewDate}</strong> · Gửi lúc {formatDateTimeVi(p.createdAt)}
+                          </p>
+                        </div>
                       </div>
-                    ))}
+                      <span className={`text-sm font-extrabold shrink-0 ${stMeta.colorClass}`}>
+                        {stMeta.label}
+                      </span>
+                    </div>
+
+                    <div className="mt-5">{renderProgressBar(p.status)}</div>
+
+                    {p.adminNote && (
+                      <div className="mt-4 rounded-xl border border-sky-100 bg-sky-50/70 px-4 py-2.5 text-xs text-slate-700 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-100">
+                        <strong className="text-sky-700 dark:text-sky-300">Phản hồi từ HR: </strong>
+                        {p.adminNote}
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Public Track by Code */}
+        {tab === 'track' && (
+          <div className="mt-8 space-y-6">
+            {!user && (
+              <div className="neon-outline-panel flex flex-col gap-3 rounded-2xl bg-sky-50/90 p-5 sm:flex-row sm:items-center sm:justify-between dark:bg-[#0d2248]/95">
+                <div className="flex items-start gap-3">
+                  <UserCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-600 dark:text-sky-300" />
+                  <div>
+                    <p className="text-sm font-bold text-[#0f2b5c] dark:text-white">
+                      Đăng nhập để xem toàn bộ hồ sơ & ảnh chân dung đã gửi
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-sky-200/80">
+                      Chỉ cần tên đăng nhập và mật khẩu, không yêu cầu Gmail hay OTP.
+                    </p>
                   </div>
                 </div>
-              )}
-
-              {tracked.logs.length > 0 && (
-                <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800 space-y-1.5">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Lịch sử cập nhật</p>
-                  {tracked.logs.map((l) => (
-                    <p key={l.id} className="text-xs text-slate-600 dark:text-slate-400">
-                      <span className="font-mono text-slate-400 tabular-nums">{formatDateTimeVi(l.createdAt)}</span>
-                      <span aria-hidden="true"> · </span>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">{APP_STATUS_META[l.newStatus]?.label || l.newStatus}</span>
-                      <span aria-hidden="true"> — </span>
-                      <span>{l.note}</span>
-                    </p>
-                  ))}
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('register')}
+                    className="rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-bold text-[#0f2b5c] dark:border-sky-700 dark:bg-slate-900 dark:text-white cursor-pointer"
+                  >
+                    Đăng ký
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('login')}
+                    className="neon-blue-btn rounded-xl px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                  >
+                    Đăng nhập
+                  </button>
                 </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Profile Settings Tab */}
-      {tab === 'profile' && user && (
-        <form
-          onSubmit={handleSaveProfile}
-          className="mt-8 rounded-xl border border-slate-200 bg-white p-6 space-y-5 dark:border-slate-800 dark:bg-slate-900"
-        >
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">Thông tin tài khoản</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Tên đăng nhập: @{user.username}</p>
-          </div>
-
-          {profileMsg && (
-            <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
-              <CheckCircle2 className="h-4 w-4" />
-              {profileMsg}
-            </div>
-          )}
-          {profileErr && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
-              {profileErr}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Họ và tên</label>
-              <input
-                type="text"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[var(--brand)] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Số điện thoại</label>
-              <input
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[var(--brand)] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Email liên hệ</label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[var(--brand)] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
-            </div>
-          </div>
-
-          <div className="border-t border-slate-200 pt-5 dark:border-slate-800">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Đổi mật khẩu (tùy chọn)</h3>
-            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Mật khẩu hiện tại</label>
-                <input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[var(--brand)] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Mật khẩu mới</label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Tối thiểu 6 ký tự"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[var(--brand)] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
-              </div>
-            </div>
-          </div>
+            )}
 
-          <button
-            type="submit"
-            disabled={savingProfile}
-            className="inline-flex items-center gap-2 rounded-lg bg-[var(--brand)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
+            <form
+              onSubmit={handleTrackSubmit}
+              className="neon-outline-panel rounded-3xl bg-white/95 p-6 dark:bg-[#0d2248]/95"
+            >
+              <h2 className="text-base font-extrabold text-[#0f2b5c] dark:text-white">
+                Tra cứu hồ sơ bằng mã hồ sơ & ngày sinh
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 dark:text-sky-200/80">
+                Nhập mã hồ sơ nhận được sau khi gửi (ví dụ: CND-2026-XXXX) và đúng ngày/tháng/năm sinh đã khai báo.
+              </p>
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-12">
+                <div className="sm:col-span-5">
+                  <label className="block text-xs font-bold text-[#0f2b5c] dark:text-sky-100">Mã hồ sơ</label>
+                  <input
+                    required
+                    value={trackingCode}
+                    onChange={(e) => setTrackingCode(e.target.value)}
+                    placeholder="CND-2026-XXXX"
+                    className="mt-1.5 w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 font-mono text-sm uppercase text-slate-900 dark:border-sky-800 dark:bg-[#091a38] dark:text-white"
+                  />
+                </div>
+                <div className="sm:col-span-4">
+                  <label className="block text-xs font-bold text-[#0f2b5c] dark:text-sky-100">Ngày/Tháng/Năm sinh</label>
+                  <input
+                    type="date"
+                    required
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-sky-800 dark:bg-[#091a38] dark:text-white"
+                  />
+                </div>
+                <div className="flex items-end sm:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={trackLoading}
+                    className="neon-blue-btn w-full rounded-xl px-4 py-2.5 text-sm font-bold text-white disabled:opacity-60 cursor-pointer"
+                  >
+                    {trackLoading ? 'Đang tra...' : 'Kiểm tra'}
+                  </button>
+                </div>
+              </div>
+              {trackError && <p className="mt-3 text-xs font-medium text-rose-600 dark:text-rose-400">{trackError}</p>}
+            </form>
+
+            {tracked && (
+              <div className="neon-outline-panel rounded-3xl bg-white/95 p-6 dark:bg-[#0d2248]/95">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-mono text-xs text-sky-700 dark:text-sky-300">
+                      {tracked.trackingCode} · NTD: {tracked.recruiterUsername}
+                    </p>
+                    <h3 className="mt-1 text-lg font-extrabold text-[#0f2b5c] dark:text-white">
+                      {tracked.vietnameseName}
+                    </h3>
+                    <p className="text-sm text-slate-600 dark:text-sky-100/80">
+                      Vị trí: <strong>{tracked.interviewPosition}</strong> · Ngày PV: <strong>{tracked.interviewDate}</strong>
+                    </p>
+                  </div>
+                  <span className={`text-sm font-extrabold ${PROFILE_STATUS_META[tracked.status]?.colorClass || ''}`}>
+                    {PROFILE_STATUS_META[tracked.status]?.label || tracked.status}
+                  </span>
+                </div>
+                <div className="mt-5">{renderProgressBar(tracked.status)}</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Account Tab */}
+        {tab === 'profile' && user && (
+          <form
+            onSubmit={handleSaveProfile}
+            className="neon-outline-panel mt-8 rounded-3xl bg-white/95 p-6 space-y-5 dark:bg-[#0d2248]/95"
           >
-            <Save className="h-4 w-4" />
-            {savingProfile ? 'Đang lưu...' : 'Lưu thay đổi'}
-          </button>
-        </form>
-      )}
+            <div>
+              <h2 className="text-base font-extrabold text-[#0f2b5c] dark:text-white">Thông tin tài khoản</h2>
+              <p className="text-xs text-slate-500 dark:text-sky-200/75">Tên đăng nhập: @{user.username}</p>
+            </div>
+
+            {profileMsg && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4" />
+                {profileMsg}
+              </div>
+            )}
+            {profileErr && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                {profileErr}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label className="block text-xs font-bold text-[#0f2b5c] dark:text-sky-100">Họ và tên</label>
+                <input
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-sky-800 dark:bg-[#091a38] dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#0f2b5c] dark:text-sky-100">Số điện thoại</label>
+                <input
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-sky-800 dark:bg-[#091a38] dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#0f2b5c] dark:text-sky-100">Email liên hệ</label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-sky-800 dark:bg-[#091a38] dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="border-t border-sky-100 pt-5 dark:border-sky-800/60">
+              <h3 className="text-sm font-bold text-[#0f2b5c] dark:text-white">Đổi mật khẩu (tùy chọn)</h3>
+              <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-bold text-[#0f2b5c] dark:text-sky-100">Mật khẩu hiện tại</label>
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-sky-800 dark:bg-[#091a38] dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#0f2b5c] dark:text-sky-100">Mật khẩu mới</label>
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Tối thiểu 6 ký tự"
+                    className="mt-1.5 w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-sky-800 dark:bg-[#091a38] dark:text-white"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="neon-blue-btn inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white disabled:opacity-60 cursor-pointer"
+            >
+              <Save className="h-4 w-4" />
+              {savingProfile ? 'Đang lưu...' : 'Lưu thay đổi'}
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

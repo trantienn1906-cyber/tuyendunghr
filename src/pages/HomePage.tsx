@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, Banknote, Building2, Calendar, MapPin, Phone, Search, Mail, Clock } from 'lucide-react';
+import { ArrowRight, Banknote, Building2, Calendar, Laptop, MapPin, Phone, Search, Mail, Clock } from 'lucide-react';
 import { CATEGORY_LABELS, JOB_CATEGORIES, ROLE_IMAGES, formatDateVi, type Job, type JobCategory, type SiteSettings } from '../types';
 
 const HERO_IMG = '/src/assets/images/hero_office_cnd_1798019853558.jpg';
@@ -28,6 +28,13 @@ export function HomePage({
 }: HomePageProps) {
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | JobCategory>('ALL');
   const [keyword, setKeyword] = useState('');
+  const [bouncingJobId, setBouncingJobId] = useState<string | null>(null);
+
+  const handleCardOpen = (job: Job) => {
+    setBouncingJobId(job.id);
+    onViewJob(job);
+    window.setTimeout(() => setBouncingJobId((prev) => (prev === job.id ? null : prev)), 220);
+  };
 
   const totalHeadcount = useMemo(
     () => jobs.reduce((sum, j) => sum + j.headcount, 0),
@@ -89,7 +96,7 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => onExploreJobs('ALL')}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--brand)] px-6 py-3 text-sm font-semibold text-white hover:bg-[var(--brand-hover)] transition-colors cursor-pointer"
+                  className="btn-bounce cta-blue-shadow inline-flex items-center gap-2 rounded-lg bg-[var(--brand)] px-6 py-3 text-sm font-semibold text-white hover:bg-[var(--brand-hover)] cursor-pointer"
                 >
                   Xem vị trí đang tuyển
                   <ArrowRight className="h-4 w-4" />
@@ -97,7 +104,7 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={onGoTrack}
-                  className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="btn-bounce inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Tra cứu trạng thái CV
                 </button>
@@ -223,42 +230,50 @@ export function HomePage({
             {filteredJobs.map((job) => (
               <article
                 key={job.id}
-                className="card-zoom flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs hover:border-[var(--brand-border)] hover:shadow-md dark:border-slate-800 dark:bg-slate-900"
+                onClick={() => handleCardOpen(job)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleCardOpen(job);
+                  }
+                }}
+                className={`card-zoom group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm hover:border-[var(--brand-border)] hover:shadow-xl dark:border-slate-800 dark:bg-slate-900 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/30 ${
+                  bouncingJobId === job.id ? 'card-click-bounce' : ''
+                }`}
               >
-                <button
-                  type="button"
-                  onClick={() => onViewJob(job)}
-                  className="relative block h-44 w-full overflow-hidden bg-slate-200 text-left dark:bg-slate-800 cursor-pointer"
-                >
+                <div className="relative block h-48 w-full overflow-hidden bg-slate-200 text-left dark:bg-slate-800">
                   <img
                     src={ROLE_IMAGES[job.category]}
                     alt={`${CATEGORY_LABELS[job.category]} - ${job.title}`}
                     referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
+                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-slate-950/15 to-transparent" />
-                  <p className="absolute bottom-3 left-4 right-4 text-xs font-semibold text-white">
-                    {CATEGORY_LABELS[job.category]} · {job.workMode || 'Offline'}
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent" />
+                  <p className="absolute bottom-3 left-4 right-4 flex items-center justify-between gap-2 text-xs font-semibold text-white">
+                    <span>{CATEGORY_LABELS[job.category]}</span>
+                    <span className="font-mono text-[11px] text-sky-200">{job.code}</span>
                   </p>
-                </button>
+                </div>
 
                 <div className="flex flex-1 flex-col justify-between p-5">
                   <div>
-                    <button
-                      type="button"
-                      onClick={() => onViewJob(job)}
-                      className="block text-left text-base font-bold text-slate-900 hover:text-[var(--brand-text)] dark:text-white transition-colors cursor-pointer"
-                    >
+                    <h3 className="text-left text-base font-bold leading-snug text-slate-900 group-hover:text-[var(--brand-text)] dark:text-white transition-colors">
                       {job.title}
-                    </button>
+                    </h3>
                     <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
                       {job.description}
                     </p>
 
-                    <div className="mt-3.5 space-y-1 text-xs">
+                    <div className="mt-4 space-y-1.5 text-xs">
                       <p className="flex items-center gap-1.5 font-bold text-[var(--brand-text)] tabular-nums">
-                        <Banknote className="h-3.5 w-3.5 shrink-0" />
+                        <Banknote className="h-4 w-4 shrink-0" />
                         {job.salaryDisplay}
+                      </p>
+                      <p className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                        <Laptop className="h-3.5 w-3.5 shrink-0 text-[var(--brand-text)]" />
+                        Hình thức: {job.workMode || 'Offline'}
                       </p>
                       <p className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
                         <MapPin className="h-3.5 w-3.5 shrink-0" />
@@ -267,7 +282,7 @@ export function HomePage({
                     </div>
                   </div>
 
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3.5 dark:border-slate-800">
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3.5 dark:border-slate-800">
                     <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                       <Calendar className="h-3.5 w-3.5" />
                       {formatDateVi(job.deadline)}
@@ -275,17 +290,23 @@ export function HomePage({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onViewJob(job)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCardOpen(job);
+                        }}
                         className="btn-bounce rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Chi tiết
                       </button>
                       <button
                         type="button"
-                        onClick={() => onApplyJob(job)}
-                        className="btn-bounce rounded-lg bg-[var(--brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--brand-hover)] whitespace-nowrap shrink-0 cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onApplyJob(job);
+                        }}
+                        className="btn-bounce rounded-lg bg-[var(--brand)] px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-[var(--brand-hover)] whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        Nộp CV
+                        Ứng tuyển
                       </button>
                     </div>
                   </div>

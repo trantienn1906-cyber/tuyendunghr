@@ -141,7 +141,12 @@
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200;
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
+  }
+
+  header, nav, main, section, footer, article, aside {
+    transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease;
   }
 }
 
@@ -221,11 +226,23 @@
 @keyframes pageEnter {
   0% {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(6px);
   }
   100% {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes cardClickBounce {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(0.97);
+  }
+  100% {
+    transform: scale(1);
   }
 }
 
@@ -259,22 +276,130 @@
 }
 
 .animate-page-in {
-  animation: pageEnter 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: pageEnter 0.3s ease-out both;
+}
+
+.page-fade {
+  transition: opacity 0.22s ease;
+}
+
+.page-fade-out {
+  opacity: 0;
 }
 
 .btn-bounce {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease, box-shadow 0.2s ease;
 }
 
 .btn-bounce:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 .card-zoom {
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.3s ease, border-color 0.3s ease, box-shadow 0.25s ease;
+  will-change: transform;
 }
 
 .card-zoom:hover {
-  transform: scale(1.03);
+  transform: translateY(-4px) scale(1.03);
 }
+
+.card-zoom:active {
+  transform: scale(0.97);
+  transition-duration: 0.2s;
+}
+
+.card-click-bounce {
+  animation: cardClickBounce 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cta-blue-shadow {
+  box-shadow: 0 8px 22px -6px rgba(29, 78, 216, 0.5);
+}
+
+.cta-blue-shadow:hover {
+  box-shadow: 0 12px 26px -6px rgba(29, 78, 216, 0.62);
+}
+
+/* Neon Blue Recruitment Lobby Animations & Effects */
+@keyframes zoneGentleBob {
+  0%, 100% {
+    transform: translateY(0) scale(1.035);
+  }
+  50% {
+    transform: translateY(-9px) scale(1.045);
+  }
+}
+
+.neon-lobby-bg {
+  background:
+    radial-gradient(circle at 12% 10%, rgba(14, 165, 233, 0.14), transparent 38%),
+    radial-gradient(circle at 88% 12%, rgba(37, 99, 235, 0.13), transparent 40%),
+    radial-gradient(circle at 50% 92%, rgba(2, 132, 199, 0.1), transparent 42%),
+    linear-gradient(180deg, #f0f6ff 0%, #ffffff 42%, #eff6ff 100%);
+}
+
+.dark .neon-lobby-bg {
+  background:
+    radial-gradient(circle at 15% 8%, rgba(56, 189, 248, 0.18), transparent 38%),
+    radial-gradient(circle at 85% 10%, rgba(37, 99, 235, 0.2), transparent 42%),
+    linear-gradient(180deg, #07142b 0%, #0b1c3d 52%, #081630 100%);
+}
+
+.neon-zone-card {
+  position: relative;
+  border: 1.5px solid rgba(56, 189, 248, 0.42);
+  box-shadow:
+    0 12px 30px -14px rgba(15, 43, 92, 0.24),
+    0 0 0 1px rgba(14, 165, 233, 0.08);
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s ease, box-shadow 0.25s ease, background-color 0.3s ease;
+  will-change: transform;
+}
+
+.neon-zone-card:hover {
+  border-color: #38bdf8;
+  box-shadow:
+    0 22px 44px -16px rgba(2, 132, 199, 0.45),
+    0 0 24px rgba(56, 189, 248, 0.42),
+    inset 0 0 16px rgba(125, 211, 252, 0.2);
+  animation: zoneGentleBob 1.6s ease-in-out infinite;
+}
+
+.neon-zone-card:active {
+  animation: none;
+  transform: scale(0.975);
+}
+
+.neon-blue-btn {
+  background: linear-gradient(135deg, #0f2b5c 0%, #1d4ed8 55%, #0284c7 100%);
+  box-shadow: 0 10px 26px -6px rgba(2, 132, 199, 0.55), 0 0 18px rgba(56, 189, 248, 0.28);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, filter 0.2s ease;
+}
+
+.neon-blue-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 32px -6px rgba(2, 132, 199, 0.68), 0 0 26px rgba(56, 189, 248, 0.48);
+  filter: brightness(1.06);
+}
+
+.neon-blue-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.neon-outline-panel {
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 10px 28px -18px rgba(15, 43, 92, 0.25), 0 0 20px rgba(56, 189, 248, 0.12);
+}
+
+.neon-currency-btn {
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neon-zone-card:hover {
+    animation: none;
+    transform: translateY(-3px);
+  }
+}
+
 

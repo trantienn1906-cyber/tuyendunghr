@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarPlus, Trash2, X } from 'lucide-react';
 import { apiRequest } from '../../api';
+import { ConfirmModal } from '../../components/ConfirmModal';
 import {
   INTERVIEW_RESULT_LABELS,
   INTERVIEW_STATUS_LABELS,
@@ -38,6 +39,8 @@ export function AdminInterviews({
   const [notes, setNotes] = useState('');
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (preselectedApp) {
@@ -104,13 +107,19 @@ export function AdminInterviews({
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!window.confirm('Xóa lịch phỏng vấn này?')) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetId) return;
+    setDeleting(true);
+    setErr('');
     try {
-      await apiRequest(`/api/interviews/${id}`, { method: 'DELETE' });
+      await apiRequest(`/api/interviews/${deleteTargetId}`, { method: 'DELETE' });
+      setDeleteTargetId(null);
       onRefresh();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Không thể xóa lịch phỏng vấn.');
+      setDeleteTargetId(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -200,7 +209,7 @@ export function AdminInterviews({
                   <td className="px-4 py-3 text-right">
                     <button
                       type="button"
-                      onClick={() => handleDelete(iv.id)}
+                      onClick={() => setDeleteTargetId(iv.id)}
                       className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 cursor-pointer"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -340,6 +349,17 @@ export function AdminInterviews({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteTargetId)}
+        title="Xóa lịch phỏng vấn"
+        message="Bạn chắc chắn muốn xóa lịch phỏng vấn này?"
+        confirmLabel="Xóa lịch hẹn"
+        danger
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTargetId(null)}
+      />
     </div>
   );
 }

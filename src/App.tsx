@@ -1,21 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import { subscribeDataSync } from './utils/sync';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { Navbar, type AppRoute } from './components/Navbar';
 import { IntroSplash } from './components/IntroSplash';
-import { ApplyModal } from './components/ApplyModal';
-import { HomePage } from './pages/HomePage';
-import { JobsPage } from './pages/JobsPage';
-import { JobDetailPage } from './pages/JobDetailPage';
+import { LobbyPage } from './pages/LobbyPage';
+import { ZoneDetailPage } from './pages/ZoneDetailPage';
+import { CandidateFormPage } from './pages/CandidateFormPage';
 import { AuthPage } from './pages/AuthPage';
 import { CandidatePortal } from './pages/CandidatePortal';
 import { AdminPortal } from './pages/AdminPortal';
-import type { Job, JobCategory, SiteSettings, User } from './types';
+import type { CurrencyMode, PortalConfig, RecruitmentZone, SiteSettings, User } from './types';
 
-type ViewMode = AppRoute | 'auth' | 'job-detail';
+type ViewMode = AppRoute | 'auth' | 'zone-detail';
 
 const INTRO_SEEN_KEY = 'hrcnd_intro_seen_v1';
+
+const DEFAULT_PORTAL_CONFIG: PortalConfig = {
+  usdtToVndRate: 25500,
+  recruiterUsername: '@hrcnd_admin',
+  updatedAt: '',
+};
 
 function AppContent() {
   const { user, loading: authLoading } = useAuth();
@@ -27,30 +33,54 @@ function AppContent() {
     }
   });
   const [view, setView] = useState<ViewMode>('home');
+  const [isFadingOut, setIsFadingOut] = useState(false);
   const [authInitialTab, setAuthInitialTab] = useState<'login' | 'register' | 'setup-admin'>('login');
-  const [jobsInitialCategory, setJobsInitialCategory] = useState<'ALL' | JobCategory>('ALL');
-  const [selectedJob, setSelectedJob] = useState<Job | null>(null);
-  const [applyJob, setApplyJob] = useState<Job | null>(null);
 
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const [zones, setZones] = useState<RecruitmentZone[]>([]);
+  const [portalConfig, setPortalConfig] = useState<PortalConfig>(DEFAULT_PORTAL_CONFIG);
   const [settings, setSettings] = useState<SiteSettings | null>(null);
-  const [loadingJobs, setLoadingJobs] = useState(true);
+  const [currency, setCurrency] = useState<CurrencyMode>('USDT');
+  const [selectedZone, setSelectedZone] = useState<RecruitmentZone | null>(null);
+  const [formDefaultZone, setFormDefaultZone] = useState<RecruitmentZone | null>(null);
+  const [loadingZones, setLoadingZones] = useState(true);
+  const [syncNotice, setSyncNotice] = useState('');
 
-  const fetchPublicData = useCallback(async () => {
-    setLoadingJobs(true);
+  const fetchPublicData = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) {
+      setLoadingZones(true);
+    }
     try {
-      const [jobsRes, settingsRes] = await Promise.all([
-        apiRequest<{ jobs: Job[] }>('/api/jobs'),
+      const [zonesRes, portalRes, settingsRes] = await Promise.all([
+        apiRequest<{ zones: RecruitmentZone[] }>('/api/zones?scope=public'),
+        apiRequest<{ config: PortalConfig }>('/api/portal/config'),
         apiRequest<{ settings: SiteSettings | null }>('/api/settings/public'),
       ]);
-      setJobs(jobsRes.jobs.filter((j) => j.status === 'OPEN'));
+      const activeZones = zonesRes.zones.filter((z) => z.isActive);
+      setZones(activeZones);
+      if (portalRes.config) {
+        setPortalConfig(portalRes.config);
+      }
       if (settingsRes.settings) {
         setSettings(settingsRes.settings);
       }
+
+      // If Admin removed/hid the currently viewed zone, return gracefully to the Lobby
+      setSelectedZone((current) => {
+        if (!current) return null;
+        const fresh = activeZones.find((z) => z.id === current.id);
+        if (!fresh) {
+          setView((prevView) => (prevView === 'zone-detail' ? 'home' : prevView));
+          setSyncNotice('Khu vực tuyển dụng bạn đang xem vừa được cập nhật hoặc ẩn bởi Admin.');
+          return null;
+        }
+        return fresh;
+      });
     } catch {
       // keep UI interactive
     } finally {
-      setLoadingJobs(false);
+      if (!opts?.silent) {
+        setLoadingZones(false);
+      }
     }
   }, []);
 
@@ -58,12 +88,46 @@ function AppContent() {
     fetchPublicData();
   }, [fetchPublicData]);
 
+  // Cross-tab instant sync whenever Admin updates zones, exchange rate, recruiter username, or profiles
+  useEffect(() => {
+    return subscribeDataSync((topic) => {
+      if (topic === 'zones' || topic === 'portal' || topic === 'settings') {
+        fetchPublicData({ silent: true });
+      }
+    });
+  }, [fetchPublicData]);
+
+  // Refetch live data whenever user returns to the tab/window
+  useEffect(() => {
+    const onFocus = () => fetchPublicData({ silent: true });
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchPublicData({ silent: true });
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [fetchPublicData]);
+
+  // Auto-sync exchange rate, recruiter username & zones across devices every 15s
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchPublicData({ silent: true });
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [fetchPublicData]);
+
   const handleIntroFinish = useCallback(() => {
     try {
       sessionStorage.setItem(INTRO_SEEN_KEY, '1');
     } catch { /* ignore */ }
     setShowIntro(false);
-    // Transition smoothly to login/register page after intro when not yet signed in
     if (!user && !authLoading) {
       setAuthInitialTab('login');
       setView('auth');
@@ -80,54 +144,76 @@ function AppContent() {
     setShowIntro(true);
   };
 
-  const handleNavigate = (target: AppRoute, sectionId?: string) => {
-    setView(target);
-    if (target === 'jobs') {
-      setJobsInitialCategory('ALL');
+  const transitionToView = useCallback((fn: () => void, delayMs = 170) => {
+    setIsFadingOut(true);
+    window.setTimeout(() => {
+      fn();
+      setIsFadingOut(false);
+    }, delayMs);
+  }, []);
+
+  const handleToggleCurrency = () => {
+    setCurrency((prev) => (prev === 'USDT' ? 'VND' : 'USDT'));
+  };
+
+  const handleNavigate = (target: AppRoute) => {
+    if (target === 'home' || target === 'candidate-form') {
+      fetchPublicData({ silent: true });
     }
-    if (sectionId) {
-      window.setTimeout(() => {
-        const el = document.getElementById(sectionId);
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
-      }, 60);
-    } else {
+    setSyncNotice('');
+    transitionToView(() => {
+      if (target === 'candidate-form') {
+        setFormDefaultZone(selectedZone || zones[0] || null);
+      }
+      setView(target);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+    }, 150);
   };
 
   const handleOpenAuth = (tab: 'login' | 'register' | 'setup-admin' = 'login') => {
-    setAuthInitialTab(tab);
-    setView('auth');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    transitionToView(() => {
+      setAuthInitialTab(tab);
+      setView('auth');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 150);
   };
 
   const handleAuthSuccess = (signedIn: User) => {
     fetchPublicData();
-    if (signedIn.role === 'ADMIN' || signedIn.role === 'HR') {
-      setView('admin');
-    } else {
-      setView('home');
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    transitionToView(() => {
+      if (signedIn.role === 'ADMIN' || signedIn.role === 'HR') {
+        setView('admin');
+      } else {
+        setView('home');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 150);
   };
 
-  const handleExploreJobs = (category: 'ALL' | JobCategory = 'ALL') => {
-    setJobsInitialCategory(category);
-    setView('jobs');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const handleSelectZone = (zone: RecruitmentZone) => {
+    setSyncNotice('');
+    transitionToView(() => {
+      setSelectedZone(zone);
+      setView('zone-detail');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 170);
   };
 
-  const handleViewJobDetail = (job: Job) => {
-    setSelectedJob(job);
-    setView('job-detail');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const handleOpenCandidateForm = (zone?: RecruitmentZone) => {
+    fetchPublicData({ silent: true });
+    setSyncNotice('');
+    transitionToView(() => {
+      setFormDefaultZone(zone || selectedZone || zones[0] || null);
+      setView('candidate-form');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 170);
   };
 
   const navbarRoute: AppRoute =
-    view === 'job-detail' ? 'jobs' : view === 'auth' ? 'home' : view;
+    view === 'zone-detail' ? 'home' : view === 'auth' ? 'home' : view;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#07142b] dark:text-slate-100">
       {showIntro && <IntroSplash onFinish={handleIntroFinish} />}
 
       {view === 'auth' ? (
@@ -145,63 +231,78 @@ function AppContent() {
             onOpenAuth={handleOpenAuth}
           />
 
-          {view === 'home' && (
-            <HomePage
-              jobs={jobs}
-              settings={settings}
-              loading={loadingJobs}
-              onViewJob={handleViewJobDetail}
-              onApplyJob={setApplyJob}
-              onExploreJobs={handleExploreJobs}
-              onGoTrack={() => handleNavigate('candidate')}
-            />
-          )}
+          <main className={`page-fade ${isFadingOut ? 'page-fade-out' : ''}`}>
+            {syncNotice && view === 'home' && (
+              <div className="mx-auto max-w-6xl px-4 pt-4 sm:px-6 lg:px-8">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                  <span>{syncNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSyncNotice('')}
+                    className="shrink-0 font-bold hover:underline cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            )}
 
-          {view === 'jobs' && (
-            <JobsPage
-              key={jobsInitialCategory}
-              jobs={jobs}
-              loading={loadingJobs}
-              initialCategory={jobsInitialCategory}
-              onViewJob={handleViewJobDetail}
-              onApplyJob={setApplyJob}
-            />
-          )}
+            {view === 'home' && (
+              <LobbyPage
+                zones={zones}
+                portalConfig={portalConfig}
+                currency={currency}
+                loading={loadingZones}
+                onToggleCurrency={handleToggleCurrency}
+                onSelectZone={handleSelectZone}
+                onOpenCandidateForm={handleOpenCandidateForm}
+                onOpenTrack={() => handleNavigate('candidate')}
+              />
+            )}
 
-          {view === 'job-detail' && selectedJob && (
-            <JobDetailPage
-              job={selectedJob}
-              onBack={() => handleNavigate('jobs')}
-              onApply={setApplyJob}
-            />
-          )}
+            {view === 'zone-detail' && selectedZone && (
+              <ZoneDetailPage
+                zone={selectedZone}
+                portalConfig={portalConfig}
+                currency={currency}
+                onToggleCurrency={handleToggleCurrency}
+                onBack={() => handleNavigate('home')}
+                onOpenCandidateForm={(z) => handleOpenCandidateForm(z)}
+              />
+            )}
 
-          {view === 'candidate' && (
-            <CandidatePortal
-              onOpenAuth={(t) => handleOpenAuth(t)}
-              onExploreJobs={() => handleExploreJobs('ALL')}
-            />
-          )}
+            {view === 'candidate-form' && (
+              <CandidateFormPage
+                zones={zones}
+                portalConfig={portalConfig}
+                defaultZone={formDefaultZone}
+                onBack={() => (selectedZone ? setView('zone-detail') : handleNavigate('home'))}
+                onGoMyProfiles={() => handleNavigate('candidate')}
+              />
+            )}
 
-          {view === 'admin' && (
-            <AdminPortal
-              settings={settings}
-              onSettingsUpdated={setSettings}
-              onPublicJobsChanged={fetchPublicData}
-              onOpenAuth={handleOpenAuth}
-            />
-          )}
+            {view === 'candidate' && (
+              <CandidatePortal
+                onOpenAuth={(t) => handleOpenAuth(t)}
+                onGoLobby={() => handleNavigate('home')}
+                onGoForm={() => handleOpenCandidateForm()}
+              />
+            )}
+
+            {view === 'admin' && (
+              <AdminPortal
+                settings={settings}
+                portalConfig={portalConfig}
+                onSettingsUpdated={setSettings}
+                onPortalConfigUpdated={setPortalConfig}
+                onPublicDataChanged={() => fetchPublicData({ silent: true })}
+                onOpenAuth={handleOpenAuth}
+                onPreviewZone={handleSelectZone}
+              />
+            )}
+          </main>
         </>
       )}
-
-      <ApplyModal
-        job={applyJob}
-        allJobs={jobs}
-        onClose={() => setApplyJob(null)}
-        onSubmitted={() => {
-          fetchPublicData();
-        }}
-      />
     </div>
   );
 }

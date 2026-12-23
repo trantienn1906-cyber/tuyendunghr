@@ -47,6 +47,7 @@ interface AuthUser {
   telegramUsername: string;
   role: UserRole;
   status: 'ACTIVE' | 'LOCKED';
+  assignedZones: string;
   createdAt: string;
 }
 
@@ -60,6 +61,7 @@ const ADMIN_SETUP_LOCK_KEY = 708090123;
 
 const app = express();
 app.set('trust proxy', 1);
+app.set('etag', false);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 
@@ -67,6 +69,15 @@ app.use(express.json({ limit: '1mb' }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// Prevent browser/CDN caching for all API responses so Admin edits/deletions reflect immediately on User side
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
   next();
 });
 
@@ -136,6 +147,7 @@ function loadUserByRow(row: Record<string, unknown>): AuthUser {
     telegramUsername: String(row.telegram_username || ''),
     role: row.role as UserRole,
     status: row.status as 'ACTIVE' | 'LOCKED',
+    assignedZones: String(row.assigned_zones || 'ALL'),
     createdAt: String(row.created_at),
   };
 }
@@ -295,7 +307,7 @@ const attachAuth = asyncHandler(async (req, _res, next) => {
   const now = new Date().toISOString();
   const row = await queryGet<Record<string, unknown>>(
     `SELECT u.id, u.username, u.full_name, u.phone, u.email, u.telegram_phone, u.telegram_username,
-            u.role, u.status, u.created_at, s.expires_at
+            u.role, u.status, u.assigned_zones, u.created_at, s.expires_at
      FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ?`,
@@ -640,7 +652,8 @@ app.patch('/api/settings', requireRole('ADMIN'), asyncHandler(async (req, res) =
 // ==================== JOBS ====================
 
 app.get('/api/jobs', asyncHandler(async (req, res) => {
-  const isStaff = req.user && (req.user.role === 'ADMIN' || req.user.role === 'HR');
+  const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().toLowerCase() : '';
+  const isStaff = scope !== 'public' && Boolean(req.user && (req.user.role === 'ADMIN' || req.user.role === 'HR'));
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const category = typeof req.query.category === 'string' ? req.query.category.trim().toUpperCase() : '';
   const location = typeof req.query.location === 'string' ? req.query.location.trim() : '';
@@ -836,7 +849,7 @@ app.delete('/api/jobs/:id', requireRole('ADMIN'), asyncHandler(async (req, res) 
     return;
   }
   await execute('DELETE FROM jobs WHERE id = ?', [req.params.id]);
-  res.json({ ok: true });
+  res.json({ ok: true, id: req.params.id });
 }));
 
 // ==================== APPLICATIONS & CV UPLOAD ====================
@@ -1420,7 +1433,7 @@ app.delete('/api/interviews/:id', requireRole('ADMIN', 'HR'), asyncHandler(async
 
 app.get('/api/admin/users', requireRole('ADMIN'), asyncHandler(async (_req, res) => {
   const rows = await queryAll<Record<string, unknown>>(
-    `SELECT id, username, full_name, phone, email, telegram_phone, telegram_username, role, status, created_at, updated_at
+    `SELECT id, username, full_name, phone, email, telegram_phone, telegram_username, role, status, assigned_zones, created_at, updated_at
      FROM users
      ORDER BY
        CASE role WHEN 'ADMIN' THEN 1 WHEN 'HR' THEN 2 ELSE 3 END,
@@ -1437,6 +1450,7 @@ const createUserSchema = z.object({
   phone: z.string().trim().max(20).optional().default(''),
   email: z.string().trim().max(120).optional().default(''),
   role: z.enum(['ADMIN', 'HR', 'CANDIDATE']).default('HR'),
+  assignedZones: z.string().trim().max(300).optional().default('ALL'),
 });
 
 app.post('/api/admin/users', requireRole('ADMIN'), asyncHandler(async (req, res) => {
@@ -1455,12 +1469,12 @@ app.post('/api/admin/users', requireRole('ADMIN'), asyncHandler(async (req, res)
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   await execute(
-    `INSERT INTO users (id, username, password_hash, full_name, phone, email, role, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+    `INSERT INTO users (id, username, password_hash, full_name, phone, email, role, status, assigned_zones, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)`,
     [
       id, normalized, hashPassword(parsed.data.password),
       parsed.data.fullName, parsed.data.phone || '', parsed.data.email || '',
-      parsed.data.role, now, now,
+      parsed.data.role, parsed.data.assignedZones || 'ALL', now, now,
     ]
   );
   const row = await queryGet<Record<string, unknown>>('SELECT * FROM users WHERE id = ?', [id]);
@@ -1473,6 +1487,7 @@ const updateUserSchema = z.object({
   email: z.string().trim().max(120).optional(),
   role: z.enum(['ADMIN', 'HR', 'CANDIDATE']).optional(),
   status: z.enum(['ACTIVE', 'LOCKED']).optional(),
+  assignedZones: z.string().trim().max(300).optional(),
   newPassword: z.string().min(6).max(128).optional(),
 });
 
@@ -1503,7 +1518,7 @@ app.patch('/api/admin/users/:id', requireRole('ADMIN'), asyncHandler(async (req,
   const now = new Date().toISOString();
   const nextHash = d.newPassword ? hashPassword(d.newPassword) : String(target.password_hash);
   await execute(
-    `UPDATE users SET full_name = ?, phone = ?, email = ?, role = ?, status = ?, password_hash = ?, updated_at = ?
+    `UPDATE users SET full_name = ?, phone = ?, email = ?, role = ?, status = ?, assigned_zones = ?, password_hash = ?, updated_at = ?
      WHERE id = ?`,
     [
       d.fullName ?? String(target.full_name),
@@ -1511,6 +1526,7 @@ app.patch('/api/admin/users/:id', requireRole('ADMIN'), asyncHandler(async (req,
       d.email ?? String(target.email || ''),
       d.role ?? String(target.role),
       d.status ?? String(target.status),
+      d.assignedZones ?? String(target.assigned_zones || 'ALL'),
       nextHash,
       now,
       req.params.id,
@@ -1680,6 +1696,809 @@ app.get('/api/dashboard/stats', requireRole('ADMIN', 'HR'), asyncHandler(async (
     upcomingInterviews: upcomingList.map(mapInterviewRow),
     recentApplications: recentApps.map(mapApplicationRow),
   });
+}));
+
+// ==================== PORTAL CONFIG (USDT/VND RATE & RECRUITER USERNAME) ====================
+
+interface PortalConfig {
+  usdtToVndRate: number;
+  recruiterUsername: string;
+  updatedAt: string;
+}
+
+async function getPortalConfig(): Promise<PortalConfig> {
+  const row = await queryGet<{ value: string; updated_at: string }>(
+    "SELECT value, updated_at FROM site_settings WHERE key = 'portal_config'"
+  );
+  if (row) {
+    try {
+      const parsed = JSON.parse(row.value) as Partial<PortalConfig>;
+      return {
+        usdtToVndRate: Number(parsed.usdtToVndRate) > 0 ? Number(parsed.usdtToVndRate) : 25500,
+        recruiterUsername: typeof parsed.recruiterUsername === 'string' && parsed.recruiterUsername.trim()
+          ? parsed.recruiterUsername.trim()
+          : '@hrcnd_admin',
+        updatedAt: String(parsed.updatedAt || row.updated_at || new Date().toISOString()),
+      };
+    } catch {
+      // fall through to default
+    }
+  }
+  return {
+    usdtToVndRate: 25500,
+    recruiterUsername: '@hrcnd_admin',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+app.get('/api/portal/config', asyncHandler(async (_req, res) => {
+  res.json({ config: await getPortalConfig() });
+}));
+
+const portalConfigSchema = z.object({
+  usdtToVndRate: z.number().finite().min(1000, 'Tỷ giá USDT/VND phải lớn hơn 1,000').max(1000000),
+  recruiterUsername: z.string().trim().min(2, 'Username nhà tuyển dụng tối thiểu 2 ký tự').max(80),
+});
+
+app.patch('/api/portal/config', requireRole('ADMIN'), asyncHandler(async (req, res) => {
+  const parsed = portalConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Cấu hình không hợp lệ.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  const next: PortalConfig = {
+    usdtToVndRate: Math.round(parsed.data.usdtToVndRate),
+    recruiterUsername: parsed.data.recruiterUsername.startsWith('@')
+      ? parsed.data.recruiterUsername
+      : `@${parsed.data.recruiterUsername}`,
+    updatedAt: now,
+  };
+  await execute(
+    `INSERT INTO site_settings (key, value, updated_at)
+     VALUES ('portal_config', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    [JSON.stringify(next), now]
+  );
+  res.json({ config: next });
+}));
+
+// ==================== RECRUITMENT ZONES ====================
+
+function mapZoneRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    code: String(row.code),
+    name: String(row.name),
+    shortSubtitle: String(row.short_subtitle || ''),
+    avatarKey: String(row.avatar_key || 'hr'),
+    sortOrder: Number(row.sort_order || 1),
+    isPrimaryGrid: Number(row.is_primary_grid || 0) === 1 || row.is_primary_grid === true,
+    ageRequirement: String(row.age_requirement || ''),
+    baseSalaryUsdt: Number(row.base_salary_usdt || 0),
+    baseSalaryNote: String(row.base_salary_note || ''),
+    bonusUsdt: Number(row.bonus_usdt || 0),
+    bonusText: String(row.bonus_text || ''),
+    allowanceUsdt: Number(row.allowance_usdt || 0),
+    allowanceText: String(row.allowance_text || ''),
+    daysOff: String(row.days_off || ''),
+    offSchedule: String(row.off_schedule || ''),
+    requirements: String(row.requirements || ''),
+    description: String(row.description || ''),
+    isActive: Number(row.is_active ?? 1) === 1 || row.is_active === true,
+    profileCount: Number(row.profile_count || 0),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+const zoneSchema = z.object({
+  code: z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9_-]+$/, 'Mã khu vực chỉ gồm chữ, số, dấu gạch ngang/dưới').optional(),
+  name: z.string().trim().min(2, 'Tên khu vực tối thiểu 2 ký tự').max(80),
+  shortSubtitle: z.string().trim().max(240).optional().default(''),
+  avatarKey: z.enum(['hr', 'sale', 'seo', 'telesale', 'it']).default('hr'),
+  sortOrder: z.number().int().min(1).max(999).default(10),
+  isPrimaryGrid: z.boolean().default(false),
+  ageRequirement: z.string().trim().min(1, 'Vui lòng nhập độ tuổi yêu cầu').max(80),
+  baseSalaryUsdt: z.number().finite().min(0).max(1000000),
+  baseSalaryNote: z.string().trim().max(240).optional().default(''),
+  bonusUsdt: z.number().finite().min(0).max(1000000).default(0),
+  bonusText: z.string().trim().max(500).optional().default(''),
+  allowanceUsdt: z.number().finite().min(0).max(1000000).default(0),
+  allowanceText: z.string().trim().max(500).optional().default(''),
+  daysOff: z.string().trim().max(160).optional().default(''),
+  offSchedule: z.string().trim().max(260).optional().default(''),
+  requirements: z.string().trim().max(4000).optional().default(''),
+  description: z.string().trim().max(4000).optional().default(''),
+  isActive: z.boolean().default(true),
+});
+
+app.get('/api/zones', asyncHandler(async (req, res) => {
+  const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().toLowerCase() : '';
+  const isStaff = scope !== 'public' && Boolean(req.user && (req.user.role === 'ADMIN' || req.user.role === 'HR'));
+  const whereSql = isStaff ? '' : 'WHERE z.is_active = 1';
+  const rows = await queryAll<Record<string, unknown>>(
+    `SELECT z.*, (SELECT COUNT(*) FROM candidate_profiles p WHERE p.zone_id = z.id OR UPPER(p.interview_position) = UPPER(z.name)) AS profile_count
+     FROM recruitment_zones z
+     ${whereSql}
+     ORDER BY z.is_primary_grid DESC, z.sort_order ASC, z.created_at ASC`
+  );
+  res.json({ zones: rows.map(mapZoneRow) });
+}));
+
+app.get('/api/zones/:id', asyncHandler(async (req, res) => {
+  const row = await queryGet<Record<string, unknown>>(
+    `SELECT z.*, (SELECT COUNT(*) FROM candidate_profiles p WHERE p.zone_id = z.id OR UPPER(p.interview_position) = UPPER(z.name)) AS profile_count
+     FROM recruitment_zones z WHERE z.id = ?`,
+    [req.params.id]
+  );
+  if (!row) {
+    res.status(404).json({ error: 'Không tìm thấy khu vực tuyển dụng.' });
+    return;
+  }
+  const isStaff = req.user && (req.user.role === 'ADMIN' || req.user.role === 'HR');
+  if (!isStaff && Number(row.is_active ?? 1) !== 1 && row.is_active !== true) {
+    res.status(404).json({ error: 'Khu vực tuyển dụng này đang tạm đóng.' });
+    return;
+  }
+  res.json({ zone: mapZoneRow(row) });
+}));
+
+app.post('/api/zones', requireRole('ADMIN'), asyncHandler(async (req, res) => {
+  const parsed = zoneSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Thông tin khu vực chưa hợp lệ.' });
+    return;
+  }
+  const d = parsed.data;
+  const id = `zone-${crypto.randomUUID()}`;
+  const rawCode = d.code || d.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_');
+  const code = rawCode.replace(/^_+|_+$/g, '').toUpperCase().slice(0, 36) || `ZONE_${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const now = new Date().toISOString();
+
+  try {
+    await execute(
+      `INSERT INTO recruitment_zones (
+        id, code, name, short_subtitle, avatar_key, sort_order, is_primary_grid,
+        age_requirement, base_salary_usdt, base_salary_note, bonus_usdt, bonus_text,
+        allowance_usdt, allowance_text, days_off, off_schedule, requirements, description,
+        is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, code, d.name, d.shortSubtitle, d.avatarKey, d.sortOrder, d.isPrimaryGrid ? 1 : 0,
+        d.ageRequirement, d.baseSalaryUsdt, d.baseSalaryNote, d.bonusUsdt, d.bonusText,
+        d.allowanceUsdt, d.allowanceText, d.daysOff, d.offSchedule, d.requirements, d.description,
+        d.isActive ? 1 : 0, now, now,
+      ]
+    );
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      res.status(409).json({ error: 'Mã khu vực tuyển dụng đã tồn tại.' });
+      return;
+    }
+    throw err;
+  }
+
+  const row = await queryGet<Record<string, unknown>>('SELECT z.*, 0 AS profile_count FROM recruitment_zones z WHERE z.id = ?', [id]);
+  res.status(201).json({ zone: mapZoneRow(row!) });
+}));
+
+app.patch('/api/zones/:id', requireRole('ADMIN'), asyncHandler(async (req, res) => {
+  const existing = await queryGet<Record<string, unknown>>('SELECT * FROM recruitment_zones WHERE id = ?', [req.params.id]);
+  if (!existing) {
+    res.status(404).json({ error: 'Không tìm thấy khu vực tuyển dụng.' });
+    return;
+  }
+  const parsed = zoneSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dữ liệu cập nhật khu vực chưa hợp lệ.' });
+    return;
+  }
+  const d = parsed.data;
+  const now = new Date().toISOString();
+
+  await execute(
+    `UPDATE recruitment_zones SET
+      name = ?, short_subtitle = ?, avatar_key = ?, sort_order = ?, is_primary_grid = ?,
+      age_requirement = ?, base_salary_usdt = ?, base_salary_note = ?, bonus_usdt = ?, bonus_text = ?,
+      allowance_usdt = ?, allowance_text = ?, days_off = ?, off_schedule = ?, requirements = ?, description = ?,
+      is_active = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      d.name ?? String(existing.name),
+      d.shortSubtitle ?? String(existing.short_subtitle || ''),
+      d.avatarKey ?? String(existing.avatar_key || 'hr'),
+      d.sortOrder ?? Number(existing.sort_order || 1),
+      d.isPrimaryGrid !== undefined ? (d.isPrimaryGrid ? 1 : 0) : Number(existing.is_primary_grid || 0),
+      d.ageRequirement ?? String(existing.age_requirement || ''),
+      d.baseSalaryUsdt ?? Number(existing.base_salary_usdt || 0),
+      d.baseSalaryNote ?? String(existing.base_salary_note || ''),
+      d.bonusUsdt ?? Number(existing.bonus_usdt || 0),
+      d.bonusText ?? String(existing.bonus_text || ''),
+      d.allowanceUsdt ?? Number(existing.allowance_usdt || 0),
+      d.allowanceText ?? String(existing.allowance_text || ''),
+      d.daysOff ?? String(existing.days_off || ''),
+      d.offSchedule ?? String(existing.off_schedule || ''),
+      d.requirements ?? String(existing.requirements || ''),
+      d.description ?? String(existing.description || ''),
+      d.isActive !== undefined ? (d.isActive ? 1 : 0) : Number(existing.is_active ?? 1),
+      now,
+      req.params.id,
+    ]
+  );
+
+  const row = await queryGet<Record<string, unknown>>(
+    `SELECT z.*, (SELECT COUNT(*) FROM candidate_profiles p WHERE p.zone_id = z.id OR UPPER(p.interview_position) = UPPER(z.name)) AS profile_count
+     FROM recruitment_zones z WHERE z.id = ?`,
+    [req.params.id]
+  );
+  res.json({ zone: mapZoneRow(row!) });
+}));
+
+app.delete('/api/zones/:id', requireRole('ADMIN'), asyncHandler(async (req, res) => {
+  const existing = await queryGet('SELECT id FROM recruitment_zones WHERE id = ?', [req.params.id]);
+  if (!existing) {
+    res.status(404).json({ error: 'Không tìm thấy khu vực tuyển dụng.' });
+    return;
+  }
+  await execute('DELETE FROM recruitment_zones WHERE id = ?', [req.params.id]);
+  res.json({ ok: true, id: req.params.id });
+}));
+
+// ==================== CANDIDATE SUMMARY PROFILES (TÓM TẮT ỨNG VIÊN - HR CND) ====================
+
+const PROFILE_STATUSES = ['NEW', 'REVIEWING', 'INTERVIEW', 'PASSED', 'HIRED', 'REJECTED'] as const;
+const PROFILE_STATUS_LABELS: Record<string, string> = {
+  NEW: 'Mới gửi',
+  REVIEWING: 'Đang xem xét',
+  INTERVIEW: 'Hẹn phỏng vấn',
+  PASSED: 'Đậu phỏng vấn',
+  HIRED: 'Đã nhận việc',
+  REJECTED: 'Từ chối',
+};
+
+const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+function validatePortraitImageMagic(buffer: Buffer, ext: string): string | null {
+  if (buffer.length < 12) return null;
+  // JPEG: FF D8 FF
+  if ((ext === '.jpg' || ext === '.jpeg') && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (ext === '.png' && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return 'image/png';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    ext === '.webp' &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function parseUserAllowedZones(user?: AuthUser): 'ALL' | Set<string> {
+  if (!user) return new Set();
+  if (user.role === 'ADMIN') return 'ALL';
+  const raw = (user.assignedZones || 'ALL').trim();
+  if (!raw || raw.toUpperCase() === 'ALL') return 'ALL';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean)
+  );
+}
+
+function canStaffAccessProfile(user: AuthUser, row: Record<string, unknown>): boolean {
+  if (user.role === 'ADMIN') return true;
+  if (user.role !== 'HR') return false;
+  const allowed = parseUserAllowedZones(user);
+  if (allowed === 'ALL') return true;
+  const pos = String(row.interview_position || '').trim().toUpperCase();
+  const zCode = String(row.zone_code || '').trim().toUpperCase();
+  return allowed.has(pos) || (zCode.length > 0 && allowed.has(zCode));
+}
+
+interface WorkExperienceItem {
+  timeRange: string;
+  companyName: string;
+  position: string;
+  workLocation: string;
+  leaveReason: string;
+}
+
+function mapCandidateProfileRow(row: Record<string, unknown>) {
+  let experiences: WorkExperienceItem[] = [];
+  try {
+    const parsed = JSON.parse(String(row.experiences_json || '[]'));
+    if (Array.isArray(parsed)) {
+      experiences = parsed.map((item) => ({
+        timeRange: String(item?.timeRange || ''),
+        companyName: String(item?.companyName || ''),
+        position: String(item?.position || ''),
+        workLocation: String(item?.workLocation || ''),
+        leaveReason: String(item?.leaveReason || ''),
+      }));
+    }
+  } catch {
+    experiences = [];
+  }
+
+  return {
+    id: String(row.id),
+    trackingCode: String(row.tracking_code),
+    userId: row.user_id ? String(row.user_id) : null,
+    zoneId: row.zone_id ? String(row.zone_id) : null,
+    zoneCode: row.zone_code ? String(row.zone_code) : '',
+    interviewPosition: String(row.interview_position || ''),
+    recruiterUsername: String(row.recruiter_username || ''),
+    vietnameseName: String(row.vietnamese_name || ''),
+    englishName: String(row.english_name || ''),
+    dateOfBirth: String(row.date_of_birth || ''),
+    knowsChinese: String(row.knows_chinese || 'Không'),
+    experiences,
+    recentAchievement: String(row.recent_achievement || ''),
+    supervisorExperience: String(row.supervisor_experience || ''),
+    supervisorKpi: String(row.supervisor_kpi || ''),
+    avgMonthlyHires: String(row.avg_monthly_hires || ''),
+    peakMonthlyHires: String(row.peak_monthly_hires || ''),
+    strengths: String(row.strengths || ''),
+    hasTiktokChannel: String(row.has_tiktok_channel || ''),
+    hasTelegramChannel: String(row.has_telegram_channel || ''),
+    availableStartDate: String(row.available_start_date || ''),
+    hrConsultedQh88Kpi: String(row.hr_consulted_qh88_kpi || ''),
+    understandsQh88Kpi: String(row.understands_qh88_kpi || ''),
+    currentLocation: String(row.current_location || ''),
+    interviewDate: String(row.interview_date || ''),
+    candidateSource: String(row.candidate_source || ''),
+    phone: String(row.phone || ''),
+    telegramUsername: String(row.telegram_username || ''),
+    portraitFileName: String(row.portrait_file_name || ''),
+    hasPortrait: Boolean(Number(row.has_portrait || 0) === 1 || row.has_portrait === true),
+    status: String(row.status || 'NEW'),
+    adminNote: String(row.admin_note || ''),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+const PROFILE_SELECT_COLS = `
+  p.id, p.tracking_code, p.user_id, p.zone_id, p.interview_position, p.recruiter_username,
+  p.vietnamese_name, p.english_name, p.date_of_birth, p.knows_chinese, p.experiences_json,
+  p.recent_achievement, p.supervisor_experience, p.supervisor_kpi, p.avg_monthly_hires,
+  p.peak_monthly_hires, p.strengths, p.has_tiktok_channel, p.has_telegram_channel,
+  p.available_start_date, p.hr_consulted_qh88_kpi, p.understands_qh88_kpi,
+  p.current_location, p.interview_date, p.candidate_source, p.phone, p.telegram_username,
+  p.portrait_file_name, p.portrait_mime_type,
+  CASE WHEN p.portrait_data IS NOT NULL THEN 1 ELSE 0 END AS has_portrait,
+  p.status, p.admin_note, p.created_at, p.updated_at,
+  z.code AS zone_code
+`;
+
+const candidateProfileSchema = z.object({
+  vietnameseName: z.string().trim().min(2, 'Vui lòng nhập Tên tiếng Việt').max(120),
+  englishName: z.string().trim().max(120).optional().default(''),
+  dateOfBirth: z.string().trim().min(4, 'Vui lòng nhập Ngày/Tháng/Năm sinh').max(40),
+  interviewPosition: z.string().trim().min(2, 'Vui lòng chọn Vị trí phỏng vấn').max(80),
+  zoneId: z.string().trim().max(100).optional().default(''),
+  knowsChinese: z.string().trim().max(40).optional().default('Không'),
+  experiencesJson: z.string().max(15000).optional().default('[]'),
+  recentAchievement: z.string().trim().max(1500).optional().default(''),
+  supervisorExperience: z.string().trim().max(500).optional().default(''),
+  supervisorKpi: z.string().trim().max(500).optional().default(''),
+  avgMonthlyHires: z.string().trim().max(200).optional().default(''),
+  peakMonthlyHires: z.string().trim().max(200).optional().default(''),
+  strengths: z.string().trim().max(1200).optional().default(''),
+  hasTiktokChannel: z.string().trim().max(400).optional().default(''),
+  hasTelegramChannel: z.string().trim().max(400).optional().default(''),
+  availableStartDate: z.string().trim().max(200).optional().default(''),
+  hrConsultedQh88Kpi: z.string().trim().max(200).optional().default(''),
+  understandsQh88Kpi: z.string().trim().max(200).optional().default(''),
+  currentLocation: z.string().trim().min(2, 'Vui lòng nhập nơi ở hiện tại').max(240),
+  interviewDate: z.string().trim().min(4, 'Vui lòng chọn ngày phỏng vấn').max(40),
+  candidateSource: z.string().trim().min(1, 'Vui lòng nhập nguồn ứng viên').max(200),
+  phone: z.string().trim().max(30).optional().default(''),
+  telegramUsername: z.string().trim().max(80).optional().default(''),
+});
+
+app.post('/api/candidate-profiles', (req: Request, res: Response, next: NextFunction) => {
+  upload.single('portrait')(req, res, (err: unknown) => {
+    if (err) {
+      const msg = err instanceof Error ? err.message : 'Lỗi tải ảnh chân dung.';
+      res.status(400).json({ error: msg.includes('File too large') ? 'Ảnh chân dung vượt quá giới hạn 5 MB.' : msg });
+      return;
+    }
+    next();
+  });
+}, asyncHandler(async (req, res) => {
+  if (!applyRateLimit(`profile:${getClientIp(req)}`)) {
+    res.status(429).json({ error: 'Bạn đã gửi quá nhiều hồ sơ trong thời gian ngắn.' });
+    return;
+  }
+
+  const parsed = candidateProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Thông tin hồ sơ chưa hợp lệ.' });
+    return;
+  }
+
+  const file = (req as Request & { file?: Express.Multer.File }).file;
+  if (!file) {
+    res.status(400).json({ error: 'Vui lòng tải lên ảnh chân dung ứng viên (JPG, PNG hoặc WEBP).' });
+    return;
+  }
+
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  if (!ALLOWED_IMAGE_EXTS.has(ext)) {
+    res.status(400).json({ error: 'Chỉ chấp nhận ảnh chân dung định dạng JPG, PNG hoặc WEBP.' });
+    return;
+  }
+  const detectedMime = validatePortraitImageMagic(file.buffer, ext);
+  if (!detectedMime) {
+    res.status(400).json({ error: 'Tệp ảnh chân dung không hợp lệ hoặc bị hỏng.' });
+    return;
+  }
+
+  const d = parsed.data;
+  const vietnameseNameUpper = d.vietnameseName.toLocaleUpperCase('vi-VN');
+  const portalCfg = await getPortalConfig();
+
+  let experiences: WorkExperienceItem[] = [];
+  try {
+    const rawExps = JSON.parse(d.experiencesJson);
+    if (Array.isArray(rawExps)) {
+      experiences = rawExps.slice(0, 20).map((it) => ({
+        timeRange: String(it?.timeRange || '').trim().slice(0, 120),
+        companyName: String(it?.companyName || '').trim().slice(0, 180),
+        position: String(it?.position || '').trim().slice(0, 160),
+        workLocation: String(it?.workLocation || '').trim().slice(0, 240),
+        leaveReason: String(it?.leaveReason || '').trim().slice(0, 300),
+      }));
+    }
+  } catch {
+    experiences = [];
+  }
+
+  let matchedZoneId: string | null = null;
+  if (d.zoneId) {
+    const zRow = await queryGet<{ id: string }>('SELECT id FROM recruitment_zones WHERE id = ?', [d.zoneId]);
+    if (zRow) matchedZoneId = zRow.id;
+  }
+  if (!matchedZoneId) {
+    const zRow = await queryGet<{ id: string }>(
+      'SELECT id FROM recruitment_zones WHERE UPPER(name) = UPPER(?)',
+      [d.interviewPosition]
+    );
+    if (zRow) matchedZoneId = zRow.id;
+  }
+
+  const id = crypto.randomUUID();
+  const trackingCode = generateTrackingCode();
+  const now = new Date().toISOString();
+  const safeFileName = path.basename(file.originalname || `portrait${ext}`).slice(0, 140);
+
+  await execute(
+    `INSERT INTO candidate_profiles (
+      id, tracking_code, user_id, zone_id, interview_position, recruiter_username,
+      vietnamese_name, english_name, date_of_birth, knows_chinese, experiences_json,
+      recent_achievement, supervisor_experience, supervisor_kpi, avg_monthly_hires,
+      peak_monthly_hires, strengths, has_tiktok_channel, has_telegram_channel,
+      available_start_date, hr_consulted_qh88_kpi, understands_qh88_kpi,
+      current_location, interview_date, candidate_source, phone, telegram_username,
+      portrait_file_name, portrait_mime_type, portrait_data, status, admin_note, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', '', ?, ?)`,
+    [
+      id, trackingCode, req.user?.id || null, matchedZoneId, d.interviewPosition, portalCfg.recruiterUsername,
+      vietnameseNameUpper, d.englishName, d.dateOfBirth, d.knowsChinese || 'Không', JSON.stringify(experiences),
+      d.recentAchievement, d.supervisorExperience, d.supervisorKpi, d.avgMonthlyHires,
+      d.peakMonthlyHires, d.strengths, d.hasTiktokChannel, d.hasTelegramChannel,
+      d.availableStartDate, d.hrConsultedQh88Kpi, d.understandsQh88Kpi,
+      d.currentLocation, d.interviewDate, d.candidateSource,
+      d.phone || req.user?.telegramPhone || req.user?.phone || '',
+      normalizeTelegramUsername(d.telegramUsername || req.user?.telegramUsername || ''),
+      safeFileName, detectedMime, file.buffer, now, now,
+    ]
+  );
+
+  res.status(201).json({
+    id,
+    trackingCode,
+    vietnameseName: vietnameseNameUpper,
+    interviewPosition: d.interviewPosition,
+    recruiterUsername: portalCfg.recruiterUsername,
+    status: 'NEW',
+    createdAt: now,
+  });
+}));
+
+app.get('/api/candidate-profiles/mine', requireAuth, asyncHandler(async (req, res) => {
+  const rows = await queryAll<Record<string, unknown>>(
+    `SELECT ${PROFILE_SELECT_COLS}
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     WHERE p.user_id = ?
+     ORDER BY p.created_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ profiles: rows.map(mapCandidateProfileRow) });
+}));
+
+const trackProfileSchema = z.object({
+  trackingCode: z.string().trim().min(4).max(30),
+  dateOfBirth: z.string().trim().min(4).max(40),
+});
+
+app.post('/api/candidate-profiles/track', asyncHandler(async (req, res) => {
+  if (!trackRateLimit(`ptrack:${getClientIp(req)}`)) {
+    res.status(429).json({ error: 'Bạn tra cứu quá nhanh. Vui lòng thử lại sau.' });
+    return;
+  }
+  const parsed = trackProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Vui lòng nhập đầy đủ mã hồ sơ và ngày sinh.' });
+    return;
+  }
+  const row = await queryGet<Record<string, unknown>>(
+    `SELECT ${PROFILE_SELECT_COLS}
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     WHERE UPPER(p.tracking_code) = ?`,
+    [parsed.data.trackingCode.toUpperCase()]
+  );
+  if (!row || String(row.date_of_birth || '').trim() !== parsed.data.dateOfBirth.trim()) {
+    res.status(404).json({ error: 'Không tìm thấy hồ sơ hoặc ngày sinh không khớp.' });
+    return;
+  }
+  res.json({
+    profile: {
+      trackingCode: String(row.tracking_code),
+      vietnameseName: String(row.vietnamese_name),
+      interviewPosition: String(row.interview_position),
+      recruiterUsername: String(row.recruiter_username),
+      interviewDate: String(row.interview_date),
+      status: String(row.status),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    },
+  });
+}));
+
+app.get('/api/candidate-profiles', requireRole('ADMIN', 'HR'), asyncHandler(async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const status = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+  const position = typeof req.query.position === 'string' ? req.query.position.trim() : '';
+
+  const where: string[] = [];
+  const params: string[] = [];
+
+  if (status && status !== 'ALL' && (PROFILE_STATUSES as readonly string[]).includes(status)) {
+    where.push('p.status = ?');
+    params.push(status);
+  }
+  if (position && position !== 'ALL') {
+    where.push('UPPER(p.interview_position) = UPPER(?)');
+    params.push(position);
+  }
+  if (q) {
+    where.push('(LOWER(p.vietnamese_name) LIKE LOWER(?) OR LOWER(p.english_name) LIKE LOWER(?) OR LOWER(p.tracking_code) LIKE LOWER(?) OR LOWER(p.candidate_source) LIKE LOWER(?))');
+    const like = `%${q}%`;
+    params.push(like, like, like, like);
+  }
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const rows = await queryAll<Record<string, unknown>>(
+    `SELECT ${PROFILE_SELECT_COLS}
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     ${whereSql}
+     ORDER BY p.created_at DESC`,
+    params
+  );
+
+  // Enforce HR assigned-zone permission scoping server-side
+  const filtered = rows.filter((r) => canStaffAccessProfile(req.user!, r));
+  res.json({ profiles: filtered.map(mapCandidateProfileRow) });
+}));
+
+app.get('/api/candidate-profiles/:id', requireAuth, asyncHandler(async (req, res) => {
+  const row = await queryGet<Record<string, unknown>>(
+    `SELECT ${PROFILE_SELECT_COLS}
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     WHERE p.id = ?`,
+    [req.params.id]
+  );
+  if (!row) {
+    res.status(404).json({ error: 'Không tìm thấy hồ sơ ứng viên.' });
+    return;
+  }
+  const isOwner = row.user_id === req.user!.id;
+  if (!isOwner && !canStaffAccessProfile(req.user!, row)) {
+    res.status(403).json({ error: 'Bạn không có quyền xem hồ sơ này.' });
+    return;
+  }
+  res.json({ profile: mapCandidateProfileRow(row) });
+}));
+
+app.get('/api/candidate-profiles/:id/portrait', requireAuth, asyncHandler(async (req, res) => {
+  const row = await queryGet<Record<string, unknown>>(
+    `SELECT p.id, p.user_id, p.interview_position, p.portrait_file_name, p.portrait_mime_type, p.portrait_data, z.code AS zone_code
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     WHERE p.id = ?`,
+    [req.params.id]
+  );
+  if (!row) {
+    res.status(404).json({ error: 'Không tìm thấy hồ sơ.' });
+    return;
+  }
+  const isOwner = row.user_id === req.user!.id;
+  if (!isOwner && !canStaffAccessProfile(req.user!, row)) {
+    res.status(403).json({ error: 'Bạn không có quyền xem ảnh chân dung này.' });
+    return;
+  }
+  if (!row.portrait_data) {
+    res.status(404).json({ error: 'Hồ sơ chưa có ảnh chân dung.' });
+    return;
+  }
+  const buffer = Buffer.isBuffer(row.portrait_data)
+    ? row.portrait_data
+    : Buffer.from(row.portrait_data as Uint8Array);
+  const mime = String(row.portrait_mime_type || 'image/jpeg');
+  const safeName = String(row.portrait_file_name || 'portrait.jpg').replace(/["\r\n]/g, '_');
+  res.setHeader('Content-Type', mime);
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(safeName)}"`);
+  } else {
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(safeName)}"`);
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(buffer);
+}));
+
+app.get('/api/candidate-profiles/:id/download', requireRole('ADMIN', 'HR'), asyncHandler(async (req, res) => {
+  const row = await queryGet<Record<string, unknown>>(
+    `SELECT ${PROFILE_SELECT_COLS}, p.portrait_data
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     WHERE p.id = ?`,
+    [req.params.id]
+  );
+  if (!row) {
+    res.status(404).json({ error: 'Không tìm thấy hồ sơ ứng viên.' });
+    return;
+  }
+  if (!canStaffAccessProfile(req.user!, row)) {
+    res.status(403).json({ error: 'Bạn không có quyền tải hồ sơ này.' });
+    return;
+  }
+  const profile = mapCandidateProfileRow(row);
+  let portraitImgHtml = '';
+  if (row.portrait_data) {
+    const buffer = Buffer.isBuffer(row.portrait_data)
+      ? row.portrait_data
+      : Buffer.from(row.portrait_data as Uint8Array);
+    const mime = String(row.portrait_mime_type || 'image/jpeg');
+    portraitImgHtml = `<img src="data:${escapeHtml(mime)};base64,${buffer.toString('base64')}" alt="Ảnh chân dung" style="width:160px;height:200px;object-fit:cover;border-radius:12px;border:2px solid #0284c7;" />`;
+  }
+  const expRows = profile.experiences.map((ex, i) => `
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;">${i + 1}</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(ex.timeRange)}</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(ex.companyName)}</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(ex.position)}</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(ex.workLocation)}</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(ex.leaveReason)}</td>
+    </tr>
+  `).join('');
+
+  const html = `<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><title>Hồ sơ ${escapeHtml(profile.vietnameseName)} - HR CND</title></head>
+<body style="font-family:Arial,sans-serif;max-width:900px;margin:24px auto;padding:24px;color:#0f172a;border:1px solid #cbd5e1;border-radius:12px;">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #1d4ed8;padding-bottom:16px;margin-bottom:20px;">
+    <div>
+      <h1 style="margin:0;color:#0f2b5c;">TÓM TẮT ỨNG VIÊN - HR CND</h1>
+      <p style="margin:6px 0 0;color:#475569;font-size:13px;">Mã hồ sơ: <strong>${escapeHtml(profile.trackingCode)}</strong> · Nhà tuyển dụng: <strong>${escapeHtml(profile.recruiterUsername)}</strong> · Trạng thái: <strong>${escapeHtml(PROFILE_STATUS_LABELS[profile.status] || profile.status)}</strong></p>
+      <p style="margin:4px 0 0;color:#64748b;font-size:12px;">Thời gian gửi: ${escapeHtml(new Date(profile.createdAt).toLocaleString('vi-VN'))}</p>
+    </div>
+    ${portraitImgHtml}
+  </div>
+  <table style="width:100%;border-collapse:collapse;font-size:14px;">
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;width:36%;font-weight:bold;">1. Tên tiếng Việt</td><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">${escapeHtml(profile.vietnameseName)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">2. Tên tiếng Anh</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.englishName)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">3. Ngày/Tháng/Năm sinh</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.dateOfBirth)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">4. Vị trí phỏng vấn</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.interviewPosition)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">5. Biết tiếng Trung không?</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.knowsChinese)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Thành tích ở công ty gần nhất</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.recentAchievement)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Kinh nghiệm chủ quản / tổ trưởng</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.supervisorExperience)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">KPI cá nhân khi làm TT - chủ quản</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.supervisorKpi)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Chỉ số bình quân tháng tuyển được</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.avgMonthlyHires)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Chỉ số tháng cao nhất tuyển được</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.peakMonthlyHires)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Ưu điểm của ứng viên</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.strengths)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Kênh TikTok tuyển dụng</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.hasTiktokChannel)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Nhóm/Kênh Telegram tuyển dụng</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.hasTelegramChannel)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Thời gian có thể nhận việc</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.availableStartDate)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">HR đã tư vấn KPI HR của QH88 chưa?</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.hrConsultedQh88Kpi)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">Đã nắm hết KPI HR của QH88 chưa?</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.understandsQh88Kpi)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">7. Hiện tại ở đâu?</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.currentLocation)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">8. Ngày phỏng vấn</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.interviewDate)}</td></tr>
+    <tr><td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">9. Nguồn ứng viên</td><td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(profile.candidateSource)}</td></tr>
+  </table>
+  <h2 style="margin-top:24px;font-size:16px;color:#0f2b5c;">6. Kinh nghiệm làm việc</h2>
+  <table style="width:100%;border-collapse:collapse;font-size:13px;">
+    <thead><tr style="background:#eff6ff;"><th style="padding:8px;border:1px solid #cbd5e1;">#</th><th style="padding:8px;border:1px solid #cbd5e1;">Thời gian</th><th style="padding:8px;border:1px solid #cbd5e1;">Tên công ty</th><th style="padding:8px;border:1px solid #cbd5e1;">Vị trí</th><th style="padding:8px;border:1px solid #cbd5e1;">Nơi làm việc</th><th style="padding:8px;border:1px solid #cbd5e1;">Lý do nghỉ</th></tr></thead>
+    <tbody>${expRows || '<tr><td colspan="6" style="padding:10px;border:1px solid #cbd5e1;text-align:center;">Không có</td></tr>'}</tbody>
+  </table>
+</body></html>`;
+
+  const fileSlug = `HO_SO_${profile.trackingCode}.html`;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fileSlug)}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(html);
+}));
+
+const updateProfileStatusSchema = z.object({
+  status: z.enum(PROFILE_STATUSES),
+  adminNote: z.string().trim().max(1000).optional().default(''),
+});
+
+app.patch('/api/candidate-profiles/:id/status', requireRole('ADMIN', 'HR'), asyncHandler(async (req, res) => {
+  const row = await queryGet<Record<string, unknown>>(
+    `SELECT ${PROFILE_SELECT_COLS}
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     WHERE p.id = ?`,
+    [req.params.id]
+  );
+  if (!row) {
+    res.status(404).json({ error: 'Không tìm thấy hồ sơ ứng viên.' });
+    return;
+  }
+  if (!canStaffAccessProfile(req.user!, row)) {
+    res.status(403).json({ error: 'Bạn không có quyền cập nhật hồ sơ này.' });
+    return;
+  }
+  const parsed = updateProfileStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Trạng thái hồ sơ không hợp lệ.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  await execute(
+    'UPDATE candidate_profiles SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?',
+    [parsed.data.status, parsed.data.adminNote, now, req.params.id]
+  );
+  const updated = await queryGet<Record<string, unknown>>(
+    `SELECT ${PROFILE_SELECT_COLS}
+     FROM candidate_profiles p
+     LEFT JOIN recruitment_zones z ON z.id = p.zone_id
+     WHERE p.id = ?`,
+    [req.params.id]
+  );
+  res.json({ profile: mapCandidateProfileRow(updated!) });
+}));
+
+app.delete('/api/candidate-profiles/:id', requireRole('ADMIN'), asyncHandler(async (req, res) => {
+  const existing = await queryGet('SELECT id FROM candidate_profiles WHERE id = ?', [req.params.id]);
+  if (!existing) {
+    res.status(404).json({ error: 'Không tìm thấy hồ sơ ứng viên.' });
+    return;
+  }
+  await execute('DELETE FROM candidate_profiles WHERE id = ?', [req.params.id]);
+  res.json({ ok: true, id: req.params.id });
 }));
 
 // JSON 404 for unknown /api routes so errors never return HTML

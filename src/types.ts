@@ -18,6 +18,7 @@ export interface User {
   telegramUsername?: string;
   role: UserRole;
   status: UserStatus;
+  assignedZones?: string;
   createdAt: string;
 }
 
@@ -264,4 +265,132 @@ export function formatDateVi(iso: string): string {
     month: '2-digit',
     year: 'numeric',
   });
+}
+
+// ==================== NEW LOBBY / ZONE / CANDIDATE PROFILE TYPES ====================
+
+export type ZoneAvatarKey = 'hr' | 'sale' | 'seo' | 'telesale' | 'it';
+export type CurrencyMode = 'USDT' | 'VND';
+export type ProfileStatus = 'NEW' | 'REVIEWING' | 'INTERVIEW' | 'PASSED' | 'HIRED' | 'REJECTED';
+
+export interface PortalConfig {
+  usdtToVndRate: number;
+  recruiterUsername: string;
+  updatedAt: string;
+}
+
+export interface RecruitmentZone {
+  id: string;
+  code: string;
+  name: string;
+  shortSubtitle: string;
+  avatarKey: ZoneAvatarKey | string;
+  sortOrder: number;
+  isPrimaryGrid: boolean;
+  ageRequirement: string;
+  baseSalaryUsdt: number;
+  baseSalaryNote: string;
+  bonusUsdt: number;
+  bonusText: string;
+  allowanceUsdt: number;
+  allowanceText: string;
+  daysOff: string;
+  offSchedule: string;
+  requirements: string;
+  description: string;
+  isActive: boolean;
+  profileCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkExperienceItem {
+  timeRange: string;
+  companyName: string;
+  position: string;
+  workLocation: string;
+  leaveReason: string;
+}
+
+export interface CandidateProfile {
+  id: string;
+  trackingCode: string;
+  userId: string | null;
+  zoneId: string | null;
+  zoneCode: string;
+  interviewPosition: string;
+  recruiterUsername: string;
+  vietnameseName: string;
+  englishName: string;
+  dateOfBirth: string;
+  knowsChinese: string;
+  experiences: WorkExperienceItem[];
+  recentAchievement: string;
+  supervisorExperience: string;
+  supervisorKpi: string;
+  avgMonthlyHires: string;
+  peakMonthlyHires: string;
+  strengths: string;
+  hasTiktokChannel: string;
+  hasTelegramChannel: string;
+  availableStartDate: string;
+  hrConsultedQh88Kpi: string;
+  understandsQh88Kpi: string;
+  currentLocation: string;
+  interviewDate: string;
+  candidateSource: string;
+  phone: string;
+  telegramUsername: string;
+  portraitFileName: string;
+  hasPortrait: boolean;
+  status: ProfileStatus;
+  adminNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const LOBBY_HERO_IMAGE = '/src/assets/images/lobby_hero_robots_3d_1798033953752.jpg';
+
+export const ZONE_AVATARS: Record<ZoneAvatarKey, string> = {
+  hr: '/src/assets/images/zone_hr_online_3d_1798033952328.jpg',
+  sale: '/src/assets/images/zone_sale_online_3d_1798033952213.jpg',
+  seo: '/src/assets/images/zone_seo_online_3d_1798033952036.jpg',
+  telesale: '/src/assets/images/zone_telesale_online_3d_1798033952504.jpg',
+  it: '/src/assets/images/zone_it_tech_3d_1798033952552.jpg',
+};
+
+export const ZONE_AVATAR_OPTIONS: { key: ZoneAvatarKey; label: string }[] = [
+  { key: 'hr', label: 'Robot & Chuyên viên HR' },
+  { key: 'sale', label: 'Robot & Chiến lược Sale' },
+  { key: 'seo', label: 'Robot Phân tích SEO' },
+  { key: 'telesale', label: 'Robot Tai nghe Telesale' },
+  { key: 'it', label: 'Robot Kỹ thuật IT' },
+];
+
+export function getZoneAvatarUrl(key: string): string {
+  return ZONE_AVATARS[key as ZoneAvatarKey] || ZONE_AVATARS.hr;
+}
+
+export const PROFILE_STATUS_META: Record<ProfileStatus, { label: string; colorClass: string; step: number }> = {
+  NEW: { label: 'Mới gửi', colorClass: 'text-sky-700 dark:text-sky-300', step: 1 },
+  REVIEWING: { label: 'Đang xem xét', colorClass: 'text-indigo-700 dark:text-indigo-300', step: 2 },
+  INTERVIEW: { label: 'Hẹn phỏng vấn', colorClass: 'text-amber-700 dark:text-amber-300', step: 3 },
+  PASSED: { label: 'Đậu phỏng vấn', colorClass: 'text-cyan-700 dark:text-cyan-300', step: 4 },
+  HIRED: { label: 'Đã nhận việc', colorClass: 'text-emerald-700 dark:text-emerald-300', step: 5 },
+  REJECTED: { label: 'Từ chối', colorClass: 'text-rose-700 dark:text-rose-300', step: 0 },
+};
+
+export function formatUsdt(amount: number): string {
+  if (!Number.isFinite(amount)) return '0 USDT';
+  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(amount)} USDT`;
+}
+
+export function formatVnd(amountUsdt: number, rate: number): string {
+  const safeRate = rate > 0 ? rate : 25500;
+  const vnd = Math.round(amountUsdt * safeRate);
+  return `${new Intl.NumberFormat('vi-VN').format(vnd)} VND`;
+}
+
+export function formatCurrencyAmount(amountUsdt: number, currency: CurrencyMode, rate: number): string {
+  return currency === 'VND' ? formatVnd(amountUsdt, rate) : formatUsdt(amountUsdt);
 }
